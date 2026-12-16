@@ -6,7 +6,10 @@ using Silk.NET.Maths;
 using Silk.NET.Windowing;
 
 if (args.Contains("--selftest"))
-    return SelfTest.Run() | SelfTest.TileTest();
+    return SelfTest.Run() | SelfTest.TileTest() | SelfTest.RouteTest();
+if (args.Contains("--routes"))
+    return SelfTest.RouteTest(show: true, only: args.SkipWhile(a => a != "--routes").Skip(1).FirstOrDefault(),
+        attempts: int.TryParse(args.SkipWhile(a => a != "--routes").Skip(2).FirstOrDefault(), out int n) ? n : 3000);
 if (args.Contains("--seed-solutions"))
     return SelfTest.SeedSolutions(args.SkipWhile(a => a != "--seed-solutions").Skip(1).FirstOrDefault());
 
@@ -39,7 +42,7 @@ renderer?.Dispose();
 return 0;
 
 /// <summary>Builds a reference solution for every level and checks that it passes, to validate levels and the simulator.</summary>
-static class SelfTest
+static partial class SelfTest
 {
     static readonly Dictionary<string, string[]> Solutions = new()
     {

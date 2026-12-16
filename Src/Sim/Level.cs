@@ -201,7 +201,7 @@ public static class Levels
         {
             Id = "add2", Name = "2-BIT ADDER",
             Description = "Add the 2-bit numbers A1 A0 and B1 B0. The 3-bit result is S2 S1 S0.",
-            Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["S2", "S1", "S0"], Cols = 4, Rows = 3, Par = 5, Width = 30, Height = 20,
+            Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["S2", "S1", "S0"], Cols = 4, Rows = 3, Par = 5, Width = 36, Height = 24,
             Tests = Truth(4, i =>
             {
                 int s = Num(i[0], i[1]) + Num(i[2], i[3]);

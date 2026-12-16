@@ -24,7 +24,8 @@ dotnet run
 Options:
 
 - `dotnet run -- --validate` turns on the Khronos validation layer and logs its messages to the console.
-- `dotnet run -- --selftest` checks a built-in reference solution for every level.
+- `dotnet run -- --selftest` checks a built-in reference solution for every level, then lays each one out on its level's board (placing gates, painting wires, adding crossings), compiles the cells and runs the level's tests on the result. A level whose board is too small to wire fails here.
+- `dotnet run -- --routes [levelId] [attempts]` draws the board layouts the route check found; set `GATE_ROUTE_SIZE=WxH` to try another board size.
 - `dotnet run -- --seed-solutions <levelId>` writes the reference solutions into the save file. This is for development: set `GATE_SAVE_PATH` to a scratch file first so your own save isn't overwritten.
 
 ## Cell wiring (prototype, `tile-wiring` branch)
