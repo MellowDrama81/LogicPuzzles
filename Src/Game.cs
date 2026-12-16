@@ -60,23 +60,6 @@ public sealed class Game
     static readonly string[] PinNames = { "A", "B", "W", "X", "Y", "Z" };
     static readonly string[] PinWhere = { "left, upper", "left, lower", "top left", "top right", "bottom left", "bottom right" };
 
-    // The board is laid out on a grid of "units" (wires are routed on it). Each cell is CellU x CellU units;
-    // the square gate body covers units 3..9 of its cell, with a free channel between neighbouring bodies.
-    const int CellU = 12, BodyLo = 3, BodyHi = 9, MarginU = 4;
-
-    /// <summary>
-    /// Gate input pins relative to the cell: the pin on the body edge, the approach point one unit
-    /// outside it, and the travel direction from the approach point into the pin.
-    /// A, B on the left; W, X on top; Y, Z on the bottom.
-    /// </summary>
-    static readonly (int X, int Y, int EX, int EY, int Dir)[] InPins =
-    {
-        (3, 5, 2, 5, Router.PX), (3, 7, 2, 7, Router.PX),
-        (5, 3, 5, 2, Router.PY), (7, 3, 7, 2, Router.PY),
-        (5, 9, 5, 10, Router.NY), (7, 9, 7, 10, Router.NY),
-    };
-    static readonly (int X, int Y, int EX, int EY) OutPin = (9, 6, 10, 6);
-
     /// <summary>Names of the 16 two-input functions, indexed by the fixed W X Y Z bits (W is the high bit).</summary>
     static readonly string[] FuncNames =
     {
@@ -92,7 +75,6 @@ public sealed class Game
     readonly Stack<CircuitDto> _undo = new();
     readonly List<(RectF R, Action A)> _buttons = new();
     readonly List<(int Row, RectF R)> _rowRects = new();
-    readonly List<Wire> _wires = new();
     IKeyboard? _keyboard;
 
     int _li;
@@ -109,25 +91,21 @@ public sealed class Game
 
     float _W, _H;
     RectF _board, _side;
-    float _u, _gx, _gy, _pr, _termH;
-    int _ux0, _uy0, _ux1, _uy1;      // routing grid bounds in units
-    int[] _inY = [], _outY = [];     // terminal rows in units
-    int _routeKey = int.MinValue;
-    readonly List<(GridPt P, Node Net)> _junctions = new();
+    float _t, _gx, _gy, _pr, _termH;   // tile size (px), board origin, pin radius, terminal height
+    TileBoard _tiles = null!;
+    int _shorts;
 
     Vector2 _mouse, _pressPos;
-    bool _leftDown, _dragging, _detached;
+    bool _leftDown, _painting, _rightDown, _erasedAny;
     PinRef _press = PinRef.None;
-    Node _dragSrc;
-    PinRef _dragSink = PinRef.None;
+    (int X, int Y) _pressTile, _cur, _lastErase;
+    byte _enteredFrom;   // side of the current paint tile we came in through (0 = painting started here)
+    byte _curOrigMask;   // that tile's mask before this stroke reached it
 
     bool _showLevels;
     string _toast = "";
     double _toastT;
     Color4 _toastColor = Theme.Text;
-
-    /// <summary>A routed wire: its polyline in grid units, from the source pin to the sink pin.</summary>
-    readonly record struct Wire(PinRef Sink, Node Src, GridPt[] Pts);
 
     Level Level => _levels[_li];
 
@@ -161,7 +139,13 @@ public sealed class Game
         _li = Math.Clamp(index, 0, _levels.Count - 1);
         var lv = Level;
         _c = new Circuit(lv.Cols, lv.Rows, lv.Inputs.Length, lv.Outputs.Length);
-        if (_save.Circuits.TryGetValue(lv.Id, out var dto)) dto.ApplyTo(_c);
+        _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length);
+        if (_save.Circuits.TryGetValue(lv.Id, out var dto))
+        {
+            dto.ApplyTo(_c);
+            _tiles.Load(dto.Tiles);
+        }
+        Recompile();
         _c.ResetState();
         _undo.Clear();
         _results = new RowResult[lv.Tests.Count];
@@ -169,12 +153,26 @@ public sealed class Game
         _selectedRow = -1;
         _scroll = 0;
         _steps = 0;
-        CancelDrag();
+        _painting = _leftDown = _rightDown = false;
         _save.LastLevel = lv.Id;
         _save.Write();
     }
 
-    void StoreCircuit() => _save.Circuits[Level.Id] = CircuitDto.From(_c);
+    CircuitDto Snapshot()
+    {
+        var dto = CircuitDto.From(_c);
+        dto.Tiles = _tiles.Serialize();
+        return dto;
+    }
+
+    void Restore(CircuitDto dto)
+    {
+        dto.ApplyTo(_c);
+        _tiles.Load(dto.Tiles);
+        Recompile();
+    }
+
+    void StoreCircuit() => _save.Circuits[Level.Id] = Snapshot();
 
     public void SaveAll()
     {
@@ -182,21 +180,25 @@ public sealed class Game
         _save.Write();
     }
 
+    /// <summary>Re-derives the circuit's wiring from the tiles.</summary>
+    void Recompile() => _shorts = _tiles.Compile(_c);
+
     void Changed()
     {
+        Recompile();
         Array.Clear(_results);
         _solvedNow = false;
     }
 
     void PushUndo()
     {
-        _undo.Push(CircuitDto.From(_c));
+        _undo.Push(Snapshot());
     }
 
     void Undo()
     {
         if (_undo.Count == 0) { Toast("Nothing to undo", Theme.Dim2); return; }
-        _undo.Pop().ApplyTo(_c);
+        Restore(_undo.Pop());
         Changed();
     }
 
@@ -204,6 +206,7 @@ public sealed class Game
     {
         PushUndo();
         _c.ClearAll();
+        _tiles.Clear();
         Changed();
         Toast("Board cleared (Ctrl+Z to undo)", Theme.Dim2);
     }
@@ -230,7 +233,9 @@ public sealed class Game
         }
         else
         {
-            Toast($"{failures} of {lv.Tests.Count} tests failed", Theme.Fail);
+            Toast(_shorts > 0
+                ? $"{failures} of {lv.Tests.Count} tests failed - fix the short circuit{(_shorts == 1 ? "" : "s")} (red wires)"
+                : $"{failures} of {lv.Tests.Count} tests failed", Theme.Fail);
         }
     }
 
@@ -263,151 +268,85 @@ public sealed class Game
 
     void Layout()
     {
-        var lv = Level;
         _board = new RectF(0, TopH, _W - SideW, _H - TopH - BottomH);
         _side = new RectF(_W - SideW, TopH, SideW, _H - TopH - BottomH);
-
-        // terminal rows (in units), spread over the height of the gate grid
-        int gridH = lv.Rows * CellU;
-        _inY = TermRows(lv.Inputs.Length, gridH, out int inSpacing);
-        _outY = TermRows(lv.Outputs.Length, gridH, out int outSpacing);
-        _ux0 = -MarginU;
-        _ux1 = lv.Cols * CellU + MarginU;
-        _uy0 = -MarginU;
-        _uy1 = gridH + MarginU;
-        foreach (int y in _inY.Concat(_outY))
-        {
-            _uy0 = Math.Min(_uy0, y - 2);
-            _uy1 = Math.Max(_uy1, y + 2);
-        }
-
-        float availW = _board.W - 2 * (TermW + 24);
-        float availH = _board.H - 24;
-        _u = Math.Clamp(MathF.Min(availW / (_ux1 - _ux0), availH / (_uy1 - _uy0)), 5, 17);
-        _gx = _board.X + _board.W / 2 - (_ux0 + _ux1) / 2f * _u;
-        _gy = _board.Y + _board.H / 2 - (_uy0 + _uy1) / 2f * _u;
-        _pr = Math.Clamp(_u * 0.42f, 3.5f, 7f);
-        _termH = MathF.Min(34, Math.Min(inSpacing, outSpacing) * _u - 6);
+        float availW = _board.W - 2 * (TermW + 20);
+        float availH = _board.H - 20;
+        _t = Math.Clamp(MathF.Min(availW / _tiles.Width, availH / _tiles.Height), 8, 40);
+        _gx = _board.X + (_board.W - _t * _tiles.Width) / 2;
+        _gy = _board.Y + (_board.H - _t * _tiles.Height) / 2;
+        _pr = Math.Clamp(_t * 0.24f, 3f, 7f);
+        _termH = MathF.Min(34, MinTerminalSpacing() * _t - 4);
     }
 
-    static int[] TermRows(int count, int gridH, out int spacing)
+    int MinTerminalSpacing()
     {
-        spacing = Math.Clamp(gridH / Math.Max(count, 1), 4, 8);
-        var rows = new int[count];
-        float start = gridH / 2f - spacing * count / 2f;
-        for (int i = 0; i < count; i++) rows[i] = (int)MathF.Round(start + spacing * (i + 0.5f));
-        return rows;
+        int min = 4;
+        foreach (var rows in new[] { _tiles.InRows, _tiles.OutRows })
+            for (int i = 1; i < rows.Length; i++)
+                min = Math.Min(min, rows[i] - rows[i - 1]);
+        return Math.Max(min, 1);
     }
 
-    Vector2 U(float x, float y) => new(_gx + x * _u, _gy + y * _u);
-    Vector2 U(GridPt p) => U(p.X, p.Y);
+    Vector2 TileCenter(int x, int y) => new(_gx + (x + 0.5f) * _t, _gy + (y + 0.5f) * _t);
 
-    GridPt CellOrigin(int g) => new(g % Level.Cols * CellU, g / Level.Cols * CellU);
+    (int X, int Y) TileAt(Vector2 m) => ((int)MathF.Floor((m.X - _gx) / _t), (int)MathF.Floor((m.Y - _gy) / _t));
+
+    static Vector2 SideDir(byte side)
+    {
+        var (dx, dy) = TileBoard.Step(side);
+        return new Vector2(dx, dy);
+    }
 
     RectF GateBody(int g)
     {
-        var o = CellOrigin(g);
-        var p = U(o.X + BodyLo, o.Y + BodyLo);
-        float size = (BodyHi - BodyLo) * _u;
-        return new RectF(p.X, p.Y, size, size);
+        var (bx, by) = _tiles.BodyOrigin(g);
+        return new RectF(_gx + bx * _t, _gy + by * _t, TileBoard.Body * _t, TileBoard.Body * _t);
     }
 
-    /// <summary>Grid position of a pin (on the gate edge, or at the terminal).</summary>
-    GridPt PinUnit(PinRef p)
+    /// <summary>A pin sits on the edge between its wire tile and the gate body / terminal.</summary>
+    Vector2 PinPos(PinRef p)
     {
-        switch (p.Kind)
-        {
-            case PinKind.GateIn:
-            {
-                var o = CellOrigin(p.Index);
-                return new GridPt(o.X + InPins[p.Pin].X, o.Y + InPins[p.Pin].Y);
-            }
-            case PinKind.GateOut:
-            {
-                var o = CellOrigin(p.Index);
-                return new GridPt(o.X + OutPin.X, o.Y + OutPin.Y);
-            }
-            case PinKind.LevelIn: return new GridPt(-MarginU, _inY[p.Index]);
-            case PinKind.LevelOut: return new GridPt(Level.Cols * CellU + MarginU, _outY[p.Index]);
-            default: return default;
-        }
+        if (p.Kind == PinKind.None) return Vector2.Zero;
+        var (x, y, side) = _tiles.PinTile(p);
+        return TileCenter(x, y) + SideDir(side) * (_t / 2);
     }
 
-    /// <summary>Where a wire starts/ends on the routing grid, and the direction it should travel there.</summary>
-    (GridPt Pt, int Dir) Approach(PinRef p)
-    {
-        switch (p.Kind)
-        {
-            case PinKind.GateIn:
-            {
-                var o = CellOrigin(p.Index);
-                var pin = InPins[p.Pin];
-                return (new GridPt(o.X + pin.EX, o.Y + pin.EY), pin.Dir);
-            }
-            case PinKind.GateOut:
-            {
-                var o = CellOrigin(p.Index);
-                return (new GridPt(o.X + OutPin.EX, o.Y + OutPin.EY), Router.PX);
-            }
-            default:
-                return (PinUnit(p), Router.PX);
-        }
-    }
-
-    Vector2 GateInPos(int g, int pin) => U(PinUnit(new PinRef(PinKind.GateIn, g, pin)));
-    Vector2 GateOutPos(int g) => U(PinUnit(new PinRef(PinKind.GateOut, g)));
+    Vector2 GateInPos(int g, int pin) => PinPos(new PinRef(PinKind.GateIn, g, pin));
+    Vector2 GateOutPos(int g) => PinPos(new PinRef(PinKind.GateOut, g));
 
     RectF InTerm(int i)
     {
-        var pin = U(PinUnit(new PinRef(PinKind.LevelIn, i)));
+        var pin = PinPos(new PinRef(PinKind.LevelIn, i));
         return new RectF(pin.X - TermW, pin.Y - _termH / 2, TermW, _termH);
     }
 
     RectF OutTerm(int o)
     {
-        var pin = U(PinUnit(new PinRef(PinKind.LevelOut, o)));
+        var pin = PinPos(new PinRef(PinKind.LevelOut, o));
         return new RectF(pin.X, pin.Y - _termH / 2, TermW, _termH);
     }
 
-    Vector2 PinPos(PinRef p) => p.Kind == PinKind.None ? Vector2.Zero : U(PinUnit(p));
+    IEnumerable<PinRef> AllPins() => _tiles.AllPins(_c.Inputs.Length, _c.OutputDrivers.Length);
 
-    static PinRef SourcePin(Node n) => n.Kind == NodeKind.Gate
-        ? new PinRef(PinKind.GateOut, n.Index)
-        : new PinRef(PinKind.LevelIn, n.Index);
-
-    Vector2 SourcePos(Node n) => PinPos(SourcePin(n));
-
-    PinRef HitPin(Vector2 m, bool sources, bool sinks)
+    PinRef HitPin(Vector2 m)
     {
         var best = PinRef.None;
-        float bestD = MathF.Max(_pr + 5, 10);
+        float bestD = MathF.Max(_pr + 3, 7);
         bestD *= bestD;
-
-        void Try(PinRef p)
+        foreach (var p in AllPins())
         {
             float d = Vector2.DistanceSquared(PinPos(p), m);
             if (d < bestD) { bestD = d; best = p; }
         }
+        if (best.Kind != PinKind.None) return best;
 
-        for (int g = 0; g < _c.Gates.Length; g++)
-        {
-            if (sinks) for (int p = 0; p < GateCell.PinCount; p++) Try(new PinRef(PinKind.GateIn, g, p));
-            if (sources) Try(new PinRef(PinKind.GateOut, g));
-        }
-        if (sources) for (int i = 0; i < _c.Inputs.Length; i++) Try(new PinRef(PinKind.LevelIn, i));
-        if (sinks) for (int o = 0; o < _c.OutputDrivers.Length; o++) Try(new PinRef(PinKind.LevelOut, o));
-
-        if (best.Kind == PinKind.None)
-        {
-            // terminal boxes are generous targets too
-            if (sources)
-                for (int i = 0; i < _c.Inputs.Length; i++)
-                    if (InTerm(i).Contains(m)) return new PinRef(PinKind.LevelIn, i);
-            if (sinks)
-                for (int o = 0; o < _c.OutputDrivers.Length; o++)
-                    if (OutTerm(o).Contains(m)) return new PinRef(PinKind.LevelOut, o);
-        }
-        return best;
+        // terminal boxes are generous targets too
+        for (int i = 0; i < _c.Inputs.Length; i++)
+            if (InTerm(i).Contains(m)) return new PinRef(PinKind.LevelIn, i);
+        for (int o = 0; o < _c.OutputDrivers.Length; o++)
+            if (OutTerm(o).Contains(m)) return new PinRef(PinKind.LevelOut, o);
+        return PinRef.None;
     }
 
     int GateAt(Vector2 m)
@@ -417,167 +356,22 @@ public sealed class Game
         return -1;
     }
 
-    // ------------------------------------------------------------------ wire routing
-
-    int WiringKey()
+    /// <summary>Inputs count as wired when a driver reaches them; outputs always draw solid.</summary>
+    bool IsDriven(PinRef p) => p.Kind switch
     {
-        var h = new HashCode();
-        h.Add(_li);
-        foreach (var g in _c.Gates)
-            foreach (var d in g.Drivers)
-                h.Add(d);
-        foreach (var d in _c.OutputDrivers) h.Add(d);
-        return h.ToHashCode();
-    }
-
-    void RouteWiresIfChanged()
-    {
-        int key = WiringKey();
-        if (key == _routeKey) return;
-        _routeKey = key;
-        RouteWires();
-    }
-
-    void RouteWires()
-    {
-        _wires.Clear();
-        _junctions.Clear();
-        var router = new Router(_ux0, _uy0, _ux1, _uy1);
-
-        for (int g = 0; g < _c.Gates.Length; g++)
-        {
-            var o = CellOrigin(g);
-            for (int y = BodyLo; y <= BodyHi; y++)
-                for (int x = BodyLo; x <= BodyHi; x++)
-                    router.Block(o.X + x, o.Y + y);
-            foreach (var pin in InPins) router.Reserve(o.X + pin.EX, o.Y + pin.EY);
-            router.Reserve(o.X + OutPin.EX, o.Y + OutPin.EY);
-        }
-        for (int i = 0; i < _c.Inputs.Length; i++) { var p = PinUnit(new PinRef(PinKind.LevelIn, i)); router.Reserve(p.X, p.Y); }
-        for (int o = 0; o < _c.OutputDrivers.Length; o++) { var p = PinUnit(new PinRef(PinKind.LevelOut, o)); router.Reserve(p.X, p.Y); }
-
-        var connections = new List<(PinRef Sink, Node Src)>();
-        for (int g = 0; g < _c.Gates.Length; g++)
-            for (int p = 0; p < GateCell.PinCount; p++)
-                if (!_c.Gates[g].Drivers[p].IsNone)
-                    connections.Add((new PinRef(PinKind.GateIn, g, p), _c.Gates[g].Drivers[p]));
-        for (int o = 0; o < _c.OutputDrivers.Length; o++)
-            if (!_c.OutputDrivers[o].IsNone)
-                connections.Add((new PinRef(PinKind.LevelOut, o), _c.OutputDrivers[o]));
-
-        // nets with many sinks first; within a net, nearest sinks first so later ones can branch off
-        var ordered = connections
-            .GroupBy(c => c.Src)
-            .OrderByDescending(gr => gr.Count())
-            .SelectMany(gr => gr.OrderBy(c => Manhattan(PinUnit(SourcePin(c.Src)), PinUnit(c.Sink))));
-
-        var netEdges = new Dictionary<Node, HashSet<(GridPt, GridPt)>>();
-        foreach (var (sink, src) in ordered)
-        {
-            var srcPin = SourcePin(src);
-            var (s, sDir) = Approach(srcPin);
-            var (t, tDir) = Approach(sink);
-            int netId = src.Kind == NodeKind.Gate ? src.Index : 100_000 + src.Index;
-            var path = router.Route(netId, s, sDir, t, tDir) ?? StraightPath(s, t);
-
-            var full = new List<GridPt>();
-            var sp = PinUnit(srcPin);
-            if (sp != s) full.Add(sp);
-            full.AddRange(path);
-            var tp = PinUnit(sink);
-            if (tp != t) full.Add(tp);
-
-            if (!netEdges.TryGetValue(src, out var edges)) netEdges[src] = edges = new HashSet<(GridPt, GridPt)>();
-            for (int i = 0; i + 1 < full.Count; i++) edges.Add(Edge(full[i], full[i + 1]));
-
-            _wires.Add(new Wire(sink, src, Simplify(full)));
-        }
-
-        // a node of a net touched by three or more segments is a branch point: mark it with a dot
-        foreach (var (net, edges) in netEdges)
-        {
-            var degree = new Dictionary<GridPt, int>();
-            foreach (var (a, b) in edges)
-            {
-                degree[a] = degree.GetValueOrDefault(a) + 1;
-                degree[b] = degree.GetValueOrDefault(b) + 1;
-            }
-            foreach (var (p, d) in degree)
-                if (d >= 3) _junctions.Add((p, net));
-        }
-    }
-
-    static int Manhattan(GridPt a, GridPt b) => Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y);
-
-    static (GridPt, GridPt) Edge(GridPt a, GridPt b) =>
-        a.X < b.X || (a.X == b.X && a.Y < b.Y) ? (a, b) : (b, a);
-
-    /// <summary>Fallback when no route exists: an L shape in unit steps.</summary>
-    static List<GridPt> StraightPath(GridPt s, GridPt t)
-    {
-        var path = new List<GridPt> { s };
-        var p = s;
-        while (p.X != t.X) { p = new GridPt(p.X + Math.Sign(t.X - p.X), p.Y); path.Add(p); }
-        while (p.Y != t.Y) { p = new GridPt(p.X, p.Y + Math.Sign(t.Y - p.Y)); path.Add(p); }
-        return path;
-    }
-
-    /// <summary>Keeps only the corner points of a unit-step path.</summary>
-    static GridPt[] Simplify(List<GridPt> pts)
-    {
-        var result = new List<GridPt>();
-        for (int i = 0; i < pts.Count; i++)
-        {
-            if (i > 0 && pts[i] == pts[i - 1]) continue;
-            if (result.Count >= 2)
-            {
-                var a = result[^2];
-                var b = result[^1];
-                if ((a.X == b.X && b.X == pts[i].X) || (a.Y == b.Y && b.Y == pts[i].Y))
-                {
-                    result[^1] = pts[i];
-                    continue;
-                }
-            }
-            result.Add(pts[i]);
-        }
-        return result.ToArray();
-    }
-
-    Wire? WireAt(Vector2 m)
-    {
-        Wire? best = null;
-        float bestD = 6;
-        foreach (var w in _wires)
-            for (int i = 0; i + 1 < w.Pts.Length; i++)
-            {
-                float d = DistToSegment(m, U(w.Pts[i]), U(w.Pts[i + 1]));
-                if (d < bestD) { bestD = d; best = w; }
-            }
-        return best;
-    }
-
-    static float DistToSegment(Vector2 p, Vector2 a, Vector2 b)
-    {
-        var ab = b - a;
-        float len2 = ab.LengthSquared();
-        float t = len2 < 1e-6f ? 0 : Math.Clamp(Vector2.Dot(p - a, ab) / len2, 0, 1);
-        return Vector2.Distance(p, a + ab * t);
-    }
-
-    Node GetDriver(PinRef sink) => sink.Kind switch
-    {
-        PinKind.GateIn => _c.Gates[sink.Index].Drivers[sink.Pin],
-        PinKind.LevelOut => _c.OutputDrivers[sink.Index],
-        _ => Node.None,
+        PinKind.GateIn => !_c.Gates[p.Index].Drivers[p.Pin].IsNone,
+        PinKind.LevelOut => !_c.OutputDrivers[p.Index].IsNone,
+        _ => true,
     };
 
-    void SetDriver(PinRef sink, Node n)
+    bool PinValue(PinRef p) => p.Kind switch
     {
-        if (sink.Kind == PinKind.GateIn) _c.Gates[sink.Index].Drivers[sink.Pin] = n;
-        else if (sink.Kind == PinKind.LevelOut) _c.OutputDrivers[sink.Index] = n;
-        Changed();
-    }
+        PinKind.GateIn => _c.PinValue(p.Index, p.Pin),
+        PinKind.GateOut => _c.Gates[p.Index].Output,
+        PinKind.LevelIn => _c.Inputs[p.Index],
+        PinKind.LevelOut => _c.OutputValue(p.Index),
+        _ => false,
+    };
 
     string FuncName(int g)
     {
@@ -642,98 +436,200 @@ public sealed class Game
                     if (r.Contains(_mouse)) { SelectRow(row); return; }
                 return;
             }
+            if (_rightDown) return;
 
-            _press = HitPin(_mouse, true, true);
+            _press = HitPin(_mouse);
+            _pressTile = TileAt(_mouse);
             _pressPos = _mouse;
             _leftDown = true;
-            _dragging = false;
-            _detached = false;
+            _painting = false;
         }
         else if (button == MouseButton.Right)
         {
-            if (_dragging) { CancelDrag(); return; }
+            if (_painting) { CancelPaint(); return; }
             if (_showLevels) { _showLevels = false; return; }
-            RightClick(_mouse);
+            if (_leftDown) return;
+            RightPress(_mouse);
         }
+    }
+
+    void RightPress(Vector2 m)
+    {
+        var p = HitPin(m);
+        if (p.Kind != PinKind.None)
+        {
+            // disconnect the wire from this pin
+            var (x, y, side) = _tiles.PinTile(p);
+            if (_tiles.InBounds(x, y) && (_tiles.Mask[_tiles.Index(x, y)] & side) != 0)
+            {
+                PushUndo();
+                _tiles.Unlink(x, y, side);
+                Changed();
+            }
+            return;
+        }
+        int g = GateAt(m);
+        if (g >= 0)
+        {
+            PushUndo();
+            Array.Clear(_c.Gates[g].Fixed);
+            Changed();
+            Toast("Gate's fixed values reset to 0", Theme.Dim2);
+            return;
+        }
+        // start an erase stroke
+        PushUndo();
+        _rightDown = true;
+        _erasedAny = false;
+        _lastErase = TileAt(m);
+        EraseTile(_lastErase);
+    }
+
+    void EraseTile((int X, int Y) t)
+    {
+        if (!_tiles.Paintable(t.X, t.Y) || _tiles.Mask[_tiles.Index(t.X, t.Y)] == 0) return;
+        _tiles.Erase(t.X, t.Y);
+        _erasedAny = true;
+        Changed();
     }
 
     void OnMouseMove(Vector2 p)
     {
         _mouse = p;
-        if (_leftDown && !_dragging && Vector2.Distance(_mouse, _pressPos) > 5) BeginDrag();
+        if (_leftDown && !_painting && Vector2.Distance(_mouse, _pressPos) > 4) BeginPaint();
+        if (_painting) PaintTo(TileAt(_mouse));
+        if (_rightDown)
+        {
+            // erase every tile between the last position and this one
+            var t = TileAt(_mouse);
+            var c = _lastErase;
+            for (int guard = 0; guard < 500 && c != t; guard++)
+            {
+                if (Math.Abs(t.X - c.X) >= Math.Abs(t.Y - c.Y)) c.X += Math.Sign(t.X - c.X);
+                else c.Y += Math.Sign(t.Y - c.Y);
+                EraseTile(c);
+            }
+            _lastErase = t;
+        }
     }
 
-    void BeginDrag()
+    void BeginPaint()
     {
-        if (_press.Kind == PinKind.None) { _leftDown = false; return; }
-        _dragging = true;
-        if (_press.IsSource)
+        if (_press.Kind != PinKind.None)
         {
-            _dragSrc = _press.AsNode;
-            _dragSink = PinRef.None;
+            // starting on a pin: the stroke begins on the pin's tile, already connected to it
+            var (x, y, side) = _tiles.PinTile(_press);
+            if (!_tiles.Paintable(x, y)) { _leftDown = false; return; }
+            PushUndo();
+            _painting = true;
+            _curOrigMask = _tiles.Mask[_tiles.Index(x, y)];
+            _tiles.Link(x, y, side);
+            _cur = (x, y);
+            _enteredFrom = side;
+        }
+        else if (_tiles.Paintable(_pressTile.X, _pressTile.Y))
+        {
+            PushUndo();
+            _painting = true;
+            _cur = _pressTile;
+            _enteredFrom = 0;
+            _curOrigMask = _tiles.Mask[_tiles.Index(_cur.X, _cur.Y)];
         }
         else
         {
-            var driver = GetDriver(_press);
-            if (!driver.IsNone)
-            {
-                // pick up the existing wire by its end
-                PushUndo();
-                SetDriver(_press, Node.None);
-                _detached = true;
-                _dragSrc = driver;
-                _dragSink = PinRef.None;
-            }
-            else
-            {
-                _dragSink = _press;
-            }
+            _leftDown = false;
+            return;
         }
+        Changed();
     }
 
-    void CancelDrag()
+    static byte Perpendicular(byte side) =>
+        side is TileBoard.E or TileBoard.W ? (byte)(TileBoard.N | TileBoard.S) : (byte)(TileBoard.E | TileBoard.W);
+
+    /// <summary>
+    /// Extends the current stroke tile by tile towards <paramref name="target"/>. Passing straight through a tile
+    /// that held only a perpendicular straight wire makes it a crossing; turning or stopping on a wire joins it.
+    /// </summary>
+    void PaintTo((int X, int Y) target)
     {
-        if (_dragging && _detached && _undo.Count > 0) _undo.Pop().ApplyTo(_c);
-        _dragging = false;
-        _detached = false;
+        bool changed = false;
+        int nIn = _c.Inputs.Length, nOut = _c.OutputDrivers.Length;
+        for (int guard = 0; guard < 500 && _cur != target; guard++)
+        {
+            int dx = target.X - _cur.X, dy = target.Y - _cur.Y;
+            byte horizontal = dx > 0 ? TileBoard.E : TileBoard.W;
+            byte vertical = dy > 0 ? TileBoard.S : TileBoard.N;
+            Span<byte> options = stackalloc byte[2];
+            int count = 0;
+            if (Math.Abs(dx) >= Math.Abs(dy)) { options[count++] = horizontal; if (dy != 0) options[count++] = vertical; }
+            else { options[count++] = vertical; if (dx != 0) options[count++] = horizontal; }
+
+            bool moved = false;
+            int ci = _tiles.Index(_cur.X, _cur.Y);
+            for (int k = 0; k < count && !moved; k++)
+            {
+                byte side = options[k];
+                var (sx, sy) = TileBoard.Step(side);
+                int nx = _cur.X + sx, ny = _cur.Y + sy;
+                if (!_tiles.Paintable(nx, ny))
+                {
+                    // the only way past a gate body or the board edge is into a pin there
+                    if (_tiles.FacesPin(_cur.X, _cur.Y, side, nIn, nOut, out _) && (_tiles.Mask[ci] & side) == 0)
+                    {
+                        _tiles.Link(_cur.X, _cur.Y, side);
+                        changed = true;
+                    }
+                    continue;
+                }
+
+                if (_enteredFrom != 0 && side == TileBoard.Opposite(_enteredFrom) && _curOrigMask == Perpendicular(side))
+                    _tiles.Cross[ci] = true;
+                byte nextOrig = _tiles.Mask[_tiles.Index(nx, ny)];
+                _tiles.Link(_cur.X, _cur.Y, side);
+                _cur = (nx, ny);
+                _enteredFrom = TileBoard.Opposite(side);
+                _curOrigMask = nextOrig;
+                moved = changed = true;
+            }
+            if (!moved) break;
+        }
+        if (changed) Changed();
+    }
+
+    void CancelPaint()
+    {
+        if (_painting && _undo.Count > 0)
+        {
+            Restore(_undo.Pop());
+            Changed();
+        }
+        _painting = false;
         _leftDown = false;
-        _dragSink = PinRef.None;
     }
 
     void OnMouseUp(IMouse mouse, MouseButton button)
     {
         _mouse = mouse.Position;
+        if (button == MouseButton.Right)
+        {
+            if (_rightDown)
+            {
+                _rightDown = false;
+                if (!_erasedAny && _undo.Count > 0) _undo.Pop();
+            }
+            return;
+        }
         if (button != MouseButton.Left || !_leftDown) return;
         _leftDown = false;
 
-        if (_dragging)
+        if (_painting)
         {
-            _dragging = false;
-            if (_dragSink.Kind == PinKind.None)
-            {
-                var target = HitPin(_mouse, false, true);
-                if (target.Kind != PinKind.None)
-                {
-                    if (!_detached) PushUndo();
-                    SetDriver(target, _dragSrc);
-                }
-            }
-            else
-            {
-                var target = HitPin(_mouse, true, false);
-                if (target.Kind != PinKind.None)
-                {
-                    PushUndo();
-                    SetDriver(_dragSink, target.AsNode);
-                }
-            }
-            _detached = false;
-            _dragSink = PinRef.None;
+            _painting = false;
             return;
         }
 
         // a click without dragging
-        if (_press.Kind == PinKind.GateIn && GetDriver(_press).IsNone)
+        if (_press.Kind == PinKind.GateIn && _c.Gates[_press.Index].Drivers[_press.Pin].IsNone)
         {
             PushUndo();
             var fixedPins = _c.Gates[_press.Index].Fixed;
@@ -745,40 +641,15 @@ public sealed class Game
             _c.Inputs[_press.Index] = !_c.Inputs[_press.Index];
             _selectedRow = -1;
         }
-    }
-
-    void RightClick(Vector2 m)
-    {
-        var p = HitPin(m, true, true);
-        if (p.IsSink && !GetDriver(p).IsNone)
+        else if (_press.Kind == PinKind.None && _tiles.Paintable(_pressTile.X, _pressTile.Y))
         {
-            PushUndo();
-            SetDriver(p, Node.None);
-            return;
-        }
-        if (p.IsSource)
-        {
-            var n = p.AsNode;
-            if (_c.HasFanout(n))
+            int i = _tiles.Index(_pressTile.X, _pressTile.Y);
+            if (_tiles.Mask[i] == TileBoard.All)
             {
                 PushUndo();
-                _c.DisconnectAllFrom(n);
+                _tiles.Cross[i] = !_tiles.Cross[i];
                 Changed();
             }
-            return;
-        }
-        if (WireAt(m) is { } w)
-        {
-            PushUndo();
-            SetDriver(w.Sink, Node.None);
-            return;
-        }
-        int g = GateAt(m);
-        if (g >= 0)
-        {
-            PushUndo();
-            _c.ClearGate(g);
-            Changed();
         }
     }
 
@@ -799,7 +670,7 @@ public sealed class Game
             case Key.S when _paused: _c.Step(); _steps++; break;
             case Key.R: ResetSim(); break;
             case Key.Escape:
-                if (_dragging) CancelDrag();
+                if (_painting) CancelPaint();
                 else _showLevels = !_showLevels;
                 break;
             case Key.L: _showLevels = !_showLevels; break;
@@ -851,82 +722,77 @@ public sealed class Game
         var lv = Level;
         _b.Rect(_board.X, _board.Y, _board.W, _board.H, Theme.Board);
 
-        // faint dots at the cell corners give the board some structure
-        for (int y = 0; y <= lv.Rows; y++)
-            for (int x = 0; x <= lv.Cols; x++)
-            {
-                var p = U(x * CellU, y * CellU);
-                _b.Circle(p.X, p.Y, 1.5f, Theme.PanelEdge, 6);
-            }
+        // faint dot in every free tile shows the grid
+        float dot = MathF.Max(1.5f, _t * 0.08f);
+        for (int y = 0; y < _tiles.Height; y++)
+            for (int x = 0; x < _tiles.Width; x++)
+                if (_tiles.Paintable(x, y) && _tiles.Mask[_tiles.Index(x, y)] == 0)
+                {
+                    var c = TileCenter(x, y);
+                    _b.Rect(c.X - dot / 2, c.Y - dot / 2, dot, dot, Theme.PanelEdge);
+                }
 
-        RouteWiresIfChanged();
+        // hovered tile
+        var hover = TileAt(_mouse);
+        if (!_showLevels && _tiles.Paintable(hover.X, hover.Y) && HitPin(_mouse).Kind == PinKind.None)
+            _b.RectOutline(_gx + hover.X * _t, _gy + hover.Y * _t, _t, _t, 1.5f, Theme.Accent.WithAlpha(0.45f));
 
-        float thick = Math.Clamp(_u * 0.22f, 2f, 3.5f);
-        Wire? hoverWire = !_dragging && !_showLevels && HitPin(_mouse, true, true).Kind == PinKind.None ? WireAt(_mouse) : null;
-        // draw "off" wires first so lit ones are on top
-        foreach (bool pass in new[] { false, true })
-            foreach (var w in _wires)
-            {
-                bool on = _c.Value(w.Src);
-                if (on != pass) continue;
-                bool hovered = hoverWire is { } hw && hw.Sink == w.Sink;
-                DrawPolyline(w.Pts, hovered ? thick + 1.5f : thick, hovered ? Theme.Warn : Signal(on));
-            }
-        foreach (var (p, net) in _junctions)
-        {
-            var c = U(p);
-            _b.Circle(c.X, c.Y, thick * 1.7f, Signal(_c.Value(net)), 12);
-        }
+        float th = Math.Clamp(_t * 0.2f, 2f, 5f);
+        for (int y = 0; y < _tiles.Height; y++)
+            for (int x = 0; x < _tiles.Width; x++)
+                if (_tiles.Mask[_tiles.Index(x, y)] != 0) DrawTile(x, y, th);
 
         for (int g = 0; g < _c.Gates.Length; g++) DrawGate(g);
         for (int i = 0; i < lv.Inputs.Length; i++) DrawInputTerminal(i);
         int match = MatchingRow();
         for (int o = 0; o < lv.Outputs.Length; o++) DrawOutputTerminal(o, match);
 
-        // rubber band while dragging a new wire
-        if (_dragging)
-        {
-            Vector2 a, b;
-            if (_dragSink.Kind == PinKind.None) { a = SourcePos(_dragSrc); b = _mouse; }
-            else { a = _mouse; b = PinPos(_dragSink); }
-            float mid = (a.X + b.X) / 2;
-            Span<Vector2> band = stackalloc Vector2[4] { a, new(mid, a.Y), new(mid, b.Y), b };
-            _b.Polyline(band, thick, Theme.Accent.WithAlpha(0.85f));
-        }
-
-        // pins on top of everything
-        var hoverPin = _showLevels ? PinRef.None : _dragging
-            ? HitPin(_mouse, _dragSink.Kind != PinKind.None, _dragSink.Kind == PinKind.None)
-            : HitPin(_mouse, true, true);
-        for (int g = 0; g < _c.Gates.Length; g++)
-        {
-            for (int p = 0; p < GateCell.PinCount; p++)
-            {
-                var gate = _c.Gates[g];
-                DrawPin(GateInPos(g, p), _c.PinValue(g, p), !gate.Drivers[p].IsNone, hoverPin == new PinRef(PinKind.GateIn, g, p));
-            }
-            DrawPin(GateOutPos(g), _c.Gates[g].Output, true, hoverPin == new PinRef(PinKind.GateOut, g));
-        }
-        for (int i = 0; i < lv.Inputs.Length; i++)
-            DrawPin(PinPos(new PinRef(PinKind.LevelIn, i)), _c.Inputs[i], true, hoverPin == new PinRef(PinKind.LevelIn, i));
-        for (int o = 0; o < lv.Outputs.Length; o++)
-            DrawPin(PinPos(new PinRef(PinKind.LevelOut, o)), _c.OutputValue(o), !_c.OutputDrivers[o].IsNone,
-                hoverPin == new PinRef(PinKind.LevelOut, o));
+        var hoverPin = _showLevels ? PinRef.None : HitPin(_mouse);
+        foreach (var p in AllPins())
+            DrawPin(PinPos(p), PinValue(p), IsDriven(p), p == hoverPin);
     }
 
-    Vector2[] _polyScratch = new Vector2[64];
+    Color4 NetColor(TileBoard.NetInfo? n) =>
+        n is null || n.DriverCount == 0 ? Theme.WireOff
+        : n.Short ? Theme.Fail
+        : Signal(_c.Value(n.Driver));
 
-    void DrawPolyline(GridPt[] pts, float thickness, Color4 color)
+    void DrawTile(int x, int y, float th)
     {
-        if (_polyScratch.Length < pts.Length) _polyScratch = new Vector2[pts.Length * 2];
-        for (int i = 0; i < pts.Length; i++) _polyScratch[i] = U(pts[i]);
-        _b.Polyline(_polyScratch.AsSpan(0, pts.Length), thickness, color);
+        int i = _tiles.Index(x, y);
+        byte m = _tiles.Mask[i];
+        var c = TileCenter(x, y);
+        float half = _t / 2;
+
+        if (_tiles.Cross[i])
+        {
+            // crossing: the horizontal wire runs through, the vertical one is broken around it (a bridge)
+            var hc = NetColor(_tiles.NetAt(i, false));
+            var vc = NetColor(_tiles.NetAt(i, true));
+            _b.Rect(c.X - half, c.Y - th / 2, _t, th, hc);
+            float gap = th * 1.7f;
+            _b.Rect(c.X - th / 2, c.Y - half, th, half - gap, vc);
+            _b.Rect(c.X - th / 2, c.Y + gap, th, half - gap, vc);
+            _b.Rect(c.X - th * 1.3f, c.Y - gap, th * 2.6f, th * 0.5f, vc);
+            _b.Rect(c.X - th * 1.3f, c.Y + gap - th * 0.5f, th * 2.6f, th * 0.5f, vc);
+            return;
+        }
+
+        var col = NetColor(_tiles.NetAt(i, false));
+        foreach (byte side in new[] { TileBoard.N, TileBoard.E, TileBoard.S, TileBoard.W })
+            if ((m & side) != 0)
+                _b.Line(c, c + SideDir(side) * half, th, col);
+        _b.Rect(c.X - th / 2, c.Y - th / 2, th, th, col);
+
+        int bits = TileBoard.BitCount(m);
+        if (bits >= 3) _b.Circle(c.X, c.Y, th * 1.5f, col, 12);       // junction
+        else if (bits == 1) _b.Circle(c.X, c.Y, th * 0.85f, col, 10); // loose end
     }
 
     /// <summary>Wired pins are solid; an unwired pin is a ring showing its fixed value (green = 1, grey = 0).</summary>
     void DrawPin(Vector2 p, bool on, bool solid, bool hover)
     {
-        if (hover) _b.Circle(p.X, p.Y, _pr + 5, Theme.Accent.WithAlpha(0.35f));
+        if (hover) _b.Circle(p.X, p.Y, _pr + 4, Theme.Accent.WithAlpha(0.35f));
         if (solid)
         {
             _b.Circle(p.X, p.Y, _pr, on ? Theme.On : Theme.PinOff);
@@ -944,30 +810,26 @@ public sealed class Game
         var gate = _c.Gates[g];
         bool used = _c.IsUsed(g);
         bool active = used || _c.HasAnyInputWire(g);
-        float radius = _u * 0.7f;
+        float inset = _t * 0.1f;
+        float radius = _t * 0.35f;
 
-        _b.RoundRect(r.X, r.Y, r.W, r.H, radius, active ? Theme.GateBody : Theme.GateIdle);
-        _b.RoundRectOutline(r.X, r.Y, r.W, r.H, radius, 2, gate.Output ? Theme.On : (used ? Theme.GateEdge : Theme.PanelEdge));
+        _b.RoundRect(r.X + inset, r.Y + inset, r.W - 2 * inset, r.H - 2 * inset, radius, active ? Theme.GateBody : Theme.GateIdle);
+        _b.RoundRectOutline(r.X + inset, r.Y + inset, r.W - 2 * inset, r.H - 2 * inset, radius, 2,
+            gate.Output ? Theme.On : (used ? Theme.GateEdge : Theme.PanelEdge));
 
         // the path the signal takes through the gate: the data pin selected by A,B -> output
-        var o = CellOrigin(g);
-        var pin = InPins[GateCell.W + gate.Selected];
-        int midY = o.Y + OutPin.Y;
-        Span<Vector2> path = stackalloc Vector2[3]
-        {
-            U(o.X + pin.X, o.Y + pin.Y),
-            U(o.X + pin.X, midY),
-            U(o.X + OutPin.X, midY),
-        };
+        var from = GateInPos(g, GateCell.W + gate.Selected);
+        var to = GateOutPos(g);
+        Span<Vector2> path = stackalloc Vector2[3] { from, new(from.X, to.Y), to };
         bool pathOn = _c.PinValue(g, GateCell.W + gate.Selected);
-        _b.Polyline(path, MathF.Max(1.5f, _u * 0.16f), pathOn ? Theme.On : (active ? Theme.WireOff : Theme.PanelEdge));
+        _b.Polyline(path, MathF.Max(1.5f, _t * 0.1f), pathOn ? Theme.On : (active ? Theme.WireOff : Theme.PanelEdge));
     }
 
     void DrawInputTerminal(int i)
     {
         var r = InTerm(i);
         bool on = _c.Inputs[i];
-        bool hover = r.Contains(_mouse) && !_dragging && !_showLevels;
+        bool hover = r.Contains(_mouse) && !_painting && !_showLevels;
         _b.RoundRect(r.X, r.Y, r.W, r.H, 6, hover ? Theme.ButtonHi : Theme.Panel);
         _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 2, on ? Theme.On : Theme.PanelEdge);
         _b.Text(Level.Inputs[i], r.X + 10, r.Center.Y - 7, 2, Theme.Accent);
@@ -1061,6 +923,11 @@ public sealed class Game
             _b.Text(par, x + w - Batch2D.TextWidth(par, 2), y, 2, used <= lv.Par ? Theme.Pass : Theme.Warn);
         }
         y += 20;
+        if (_shorts > 0)
+        {
+            _b.Text($"SHORT CIRCUITS: {_shorts} (red wires)", x, y, 2, Theme.Fail);
+            y += 20;
+        }
         if (_save.Best.TryGetValue(lv.Id, out int best))
         {
             _b.Text($"BEST: {best}", x, y, 2, Theme.Pass);
@@ -1201,24 +1068,22 @@ public sealed class Game
     string Hint()
     {
         if (_showLevels) return "Pick a level. Esc closes this menu.";
-        if (_dragging)
-            return _dragSink.Kind == PinKind.None
-                ? "Drop on a gate input (A,B,W,X,Y,Z) or an output terminal. Esc or right-click cancels."
-                : "Drop on a gate output or an input terminal. Esc or right-click cancels.";
+        if (_painting) return "Painting. Straight across a wire makes a crossing; turning or stopping on it joins it. Esc cancels.";
+        if (_rightDown) return "Erasing wire tiles.";
 
-        var p = HitPin(_mouse, true, true);
+        var p = HitPin(_mouse);
         switch (p.Kind)
         {
             case PinKind.GateIn:
-                return GetDriver(p).IsNone
-                    ? $"Pin {PinNames[p.Pin]} ({PinWhere[p.Pin]}) is unwired, fixed at {(_c.Gates[p.Index].Fixed[p.Pin] ? 1 : 0)}. Click to toggle, drag to wire."
-                    : $"Pin {PinNames[p.Pin]} ({PinWhere[p.Pin]}) is wired. Drag to move the wire, right-click to remove it.";
+                return IsDriven(p)
+                    ? $"Pin {PinNames[p.Pin]} ({PinWhere[p.Pin]}) is wired. Right-click disconnects it."
+                    : $"Pin {PinNames[p.Pin]} ({PinWhere[p.Pin]}) is unwired, fixed at {(_c.Gates[p.Index].Fixed[p.Pin] ? 1 : 0)}. Click to toggle, drag to paint a wire.";
             case PinKind.GateOut:
-                return "Gate output. Drag onto inputs to connect. Right-click removes all its wires.";
+                return "Gate output. Drag from here to paint a wire. Right-click disconnects.";
             case PinKind.LevelIn:
-                return $"Input {Level.Inputs[p.Index]} = {(_c.Inputs[p.Index] ? 1 : 0)}. Click to toggle, drag to wire.";
+                return $"Input {Level.Inputs[p.Index]} = {(_c.Inputs[p.Index] ? 1 : 0)}. Click to toggle, drag to paint a wire.";
             case PinKind.LevelOut:
-                return $"Output {Level.Outputs[p.Index]}. Drag a gate output here. Right-click disconnects.";
+                return $"Output {Level.Outputs[p.Index]}. Paint a wire to it from a gate output.";
         }
 
         int g = GateAt(_mouse);
@@ -1226,10 +1091,24 @@ public sealed class Game
         {
             bool a = _c.PinValue(g, GateCell.A), b = _c.PinValue(g, GateCell.B);
             int sel = Circuit.SelectIndex(a, b);
-            return $"{FuncName(g)}: A={(a ? 1 : 0)} B={(b ? 1 : 0)} selects {PinNames[2 + sel]}, output {(_c.Gates[g].Output ? 1 : 0)}. Right-click clears the gate.";
+            return $"{FuncName(g)}: A={(a ? 1 : 0)} B={(b ? 1 : 0)} selects {PinNames[2 + sel]}, output {(_c.Gates[g].Output ? 1 : 0)}. Right-click resets its fixed values.";
         }
-        if (WireAt(_mouse) is not null) return "Right-click to delete this wire.";
-        return "Drag from outputs to inputs to wire. Click unwired pins to toggle. T test, Space pause, Ctrl+Z undo, Esc levels.";
+
+        var t = TileAt(_mouse);
+        if (_tiles.Paintable(t.X, t.Y))
+        {
+            int i = _tiles.Index(t.X, t.Y);
+            byte m = _tiles.Mask[i];
+            var net = _tiles.NetAt(i, false);
+            if (m != 0 && net is { Short: true })
+                return $"SHORT CIRCUIT: this wire is driven by {net.DriverCount} outputs. Right-drag to erase.";
+            if (m == TileBoard.All)
+                return _tiles.Cross[i]
+                    ? "Crossing: the two wires pass over each other. Click to join them instead."
+                    : "Junction: all four wires are connected. Click to make it a crossing.";
+            if (m != 0) return "Wire. Drag to extend it, right-drag to erase.";
+        }
+        return "Drag to paint wire tile by tile, right-drag to erase. Click unwired pins to toggle. T test, Ctrl+Z undo, Esc levels.";
     }
 
     void DrawLevelMenu()

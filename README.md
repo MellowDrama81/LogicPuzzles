@@ -27,7 +27,14 @@ Options:
 - `dotnet run -- --selftest` checks a built-in reference solution for every level.
 - `dotnet run -- --seed-solutions <levelId>` writes the reference solutions into the save file. This is for development: set `GATE_SAVE_PATH` to a scratch file first so your own save isn't overwritten.
 
-Wires are routed automatically on orthogonal paths using A* on a grid (`Src/Router.cs`). The router avoids gate bodies, penalises bends, overlaps and corners on other wires, and lets wires from the same output share segments. Branch points are marked with a dot.
+## Tile wiring (prototype, `tile-wiring` branch)
+
+The board is a grid of tiles. Each gate takes up 3×3 tiles, with `Level.Gap` free tiles between gates (default 4). You paint wires onto the free tiles. Each tile remembers which of its four sides carry wire, and two neighbouring tiles connect when both have the side facing each other. `Src/TileBoard.cs` turns the tiles into nets and writes them into the circuit's wiring, so the simulator is unchanged.
+
+- **Crossings:** painting straight across a straight wire makes a crossing (drawn as a bridge), and the two signals stay separate. Turning or stopping on a wire joins it. Click a 4-way tile to switch it between crossing and junction (junctions get a dot).
+- **Short circuits:** a net with more than one driver (gate outputs or level inputs) is shown in red. Its inputs are left undriven, so the tests fail.
+
+`Src/Router.cs` (A* orthogonal routing) isn't used on this branch. It's kept for a future auto-route tool that paints tiles for you.
 
 Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 
@@ -35,11 +42,12 @@ Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 
 | Action | How |
 |---|---|
-| Wire | Drag from an output (gate output or input terminal) to an input, or the other way |
-| Move a wire | Drag it off the input it's attached to |
+| Paint wire | Left-drag across tiles; start on a pin or terminal to attach to it, drag into a pin to connect it |
+| Crossing / junction | Paint straight over a wire to cross it, end or turn on it to join; click a 4-way tile to toggle |
+| Erase | Right-click or right-drag over tiles; right-click a pin to disconnect it |
 | Toggle a fixed value | Click an unwired gate input |
 | Toggle a level input | Click its terminal |
-| Delete | Right-click a wire, input pin, output pin (all its wires) or gate body (clears the gate) |
+| Reset a gate's fixed values | Right-click the gate |
 | Run tests | `T` / Enter |
 | Undo | Ctrl+Z |
 | Pause / step | Space / `S` |

@@ -12,6 +12,8 @@ public sealed class CircuitDto
     /// <summary>Per gate, per pin: "g12" (gate output), "i3" (level input) or null.</summary>
     public List<List<string?>> Drivers { get; set; } = new();
     public List<string?> Outputs { get; set; } = new();
+    /// <summary>Tile wiring (one char per tile), when the board uses tile wiring. Drivers are then derived from it.</summary>
+    public string? Tiles { get; set; }
 
     public static CircuitDto From(Circuit c)
     {

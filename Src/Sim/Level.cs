@@ -14,6 +14,8 @@ public sealed class Level
     public required int Cols { get; init; }
     public required int Rows { get; init; }
     public int Par { get; init; }
+    /// <summary>Free tiles between neighbouring gates (wiring space).</summary>
+    public int Gap { get; init; } = 4;
     /// <summary>Sequential levels keep state between test rows (no reset), so memory matters.</summary>
     public bool Sequential { get; init; }
     public List<TestRow> Tests { get; init; } = new();
