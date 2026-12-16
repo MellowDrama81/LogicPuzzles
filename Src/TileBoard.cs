@@ -429,6 +429,137 @@ sealed class TileBoard
                 Cell[Index(x + dx, y + dy)] = Empty;
     }
 
+    // ------------------------------------------------------------------ copy, paste and blueprints
+
+    static char CellChar(byte c) => c == Crossing ? 'x' : c == Wire ? '1' : '0';
+    static byte CharCell(char ch) => ch == 'x' ? Crossing : ch == '1' ? Wire : Empty;
+
+    bool BodyInside(int g, int x0, int y0, int x1, int y1)
+    {
+        var (bx, by) = GatePos[g];
+        return IsPlaced(g) && bx >= x0 && by >= y0 && bx + Body - 1 <= x1 && by + Body - 1 <= y1;
+    }
+
+    /// <summary>
+    /// Copies the cells in [x0..x1] x [y0..y1] and the gates whose bodies lie wholly inside, trimmed to what is
+    /// there. Returns null when there's nothing to copy.
+    /// </summary>
+    public Blueprint? Capture(Circuit c, int x0, int y0, int x1, int y1)
+    {
+        x0 = Math.Max(x0, 0); y0 = Math.Max(y0, 0);
+        x1 = Math.Min(x1, Width - 1); y1 = Math.Min(y1, Height - 1);
+        int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
+        void Grow(int ax, int ay, int bx, int by)
+        {
+            minX = Math.Min(minX, ax); minY = Math.Min(minY, ay);
+            maxX = Math.Max(maxX, bx); maxY = Math.Max(maxY, by);
+        }
+        var gates = new List<int>();
+        for (int g = 0; g < GatePos.Length; g++)
+            if (BodyInside(g, x0, y0, x1, y1))
+            {
+                gates.Add(g);
+                Grow(GatePos[g].X, GatePos[g].Y, GatePos[g].X + Body - 1, GatePos[g].Y + Body - 1);
+            }
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++)
+                if (Paintable(x, y) && Conductive(x, y)) Grow(x, y, x, y);
+        if (minX > maxX) return null;
+
+        var bp = new Blueprint { W = maxX - minX + 1, H = maxY - minY + 1 };
+        var sb = new System.Text.StringBuilder(bp.W * bp.H);
+        for (int y = minY; y <= maxY; y++)
+            for (int x = minX; x <= maxX; x++)
+                sb.Append(Paintable(x, y) ? CellChar(Cell[Index(x, y)]) : '0');
+        bp.Cells = sb.ToString();
+        foreach (int g in gates)
+        {
+            int mask = 0;
+            for (int p = 0; p < GateCell.PinCount; p++)
+                if (c.Gates[g].Fixed[p]) mask |= 1 << p;
+            bp.Gates.AddRange([GatePos[g].X - minX, GatePos[g].Y - minY, mask]);
+        }
+        return bp;
+    }
+
+    /// <summary>Clears the cells in [x0..x1] x [y0..y1] and removes the gates wholly inside. Returns the removed gates.</summary>
+    public List<int> DeleteRegion(int x0, int y0, int x1, int y1)
+    {
+        var removed = new List<int>();
+        for (int g = 0; g < GatePos.Length; g++)
+            if (BodyInside(g, x0, y0, x1, y1)) { GatePos[g] = Unplaced; removed.Add(g); }
+        RebuildOwners();
+        for (int y = Math.Max(y0, 0); y <= Math.Min(y1, Height - 1); y++)
+            for (int x = Math.Max(x0, 0); x <= Math.Min(x1, Width - 1); x++)
+                if (Paintable(x, y)) Cell[Index(x, y)] = Empty;
+        return removed;
+    }
+
+    public enum PasteFit { Fits, ClearsWires, Blocked }
+
+    /// <summary>
+    /// Whether the blueprint can be pasted with its top-left at (x,y): its gates must fit like placed gates (and
+    /// not on each other), and its conductive cells must land on free cells. ClearsWires: it fits, but existing
+    /// wires are under its gates or touch its cells, so it may connect to them.
+    /// </summary>
+    public PasteFit CheckPaste(Blueprint bp, int x, int y, int inputs, int outputs)
+    {
+        if (bp.GateCount > GatePos.Length - PlacedCount) return PasteFit.Blocked;
+        bool warn = false;
+        var temp = new List<int>();
+        try
+        {
+            for (int k = 0; k < bp.GateCount; k++)
+            {
+                int g = FreeSlot();
+                int gx = x + bp.Gates[3 * k], gy = y + bp.Gates[3 * k + 1];
+                if (!CanPlace(g, gx, gy, inputs, outputs)) return PasteFit.Blocked;
+                if (WiresUnder(gx, gy) > 0) warn = true;
+                GatePos[g] = (gx, gy);      // held while checking the rest, without clearing anything
+                temp.Add(g);
+                RebuildOwners();
+            }
+            for (int j = 0; j < bp.H; j++)
+                for (int i = 0; i < bp.W; i++)
+                {
+                    if (bp.Cells[j * bp.W + i] == '0') continue;
+                    int cx = x + i, cy = y + j;
+                    if (!Paintable(cx, cy)) return PasteFit.Blocked;
+                    if (Conductive(cx, cy) || ConductiveNeighbours(cx, cy) != 0) warn = true;
+                }
+        }
+        finally
+        {
+            foreach (int g in temp) GatePos[g] = Unplaced;
+            if (temp.Count > 0) RebuildOwners();
+        }
+        return warn ? PasteFit.ClearsWires : PasteFit.Fits;
+    }
+
+    /// <summary>Pastes the blueprint with its top-left at (x,y) (check with <see cref="CheckPaste"/> first). Returns the new gates.</summary>
+    public List<int> Paste(Blueprint bp, Circuit c, int x, int y)
+    {
+        var placed = new List<int>();
+        for (int k = 0; k < bp.GateCount; k++)
+        {
+            int g = FreeSlot();
+            Place(g, x + bp.Gates[3 * k], y + bp.Gates[3 * k + 1]);
+            int mask = bp.Gates[3 * k + 2];
+            for (int p = 0; p < GateCell.PinCount; p++)
+            {
+                c.Gates[g].Fixed[p] = (mask & (1 << p)) != 0;
+                c.Gates[g].Drivers[p] = Node.None;
+            }
+            c.Gates[g].Output = false;
+            placed.Add(g);
+        }
+        for (int j = 0; j < bp.H; j++)
+            for (int i = 0; i < bp.W; i++)
+                if (bp.Cells[j * bp.W + i] != '0' && Paintable(x + i, y + j))
+                    Cell[Index(x + i, y + j)] = CharCell(bp.Cells[j * bp.W + i]);
+        return placed;
+    }
+
     /// <summary>How many wire cells a gate body at (x,y) would clear.</summary>
     public int WiresUnder(int x, int y)
     {

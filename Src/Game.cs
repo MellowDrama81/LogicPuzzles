@@ -120,7 +120,22 @@ public sealed class Game
     Vector2 _panLast;
     const float MinZoom = 6, MaxZoom = 48;
     bool _showLevels;
-    string _toast = "";
+
+    // selection (world cells, inclusive), clipboard, pasting and blueprints
+    (int X, int Y) _selA, _selB;
+    bool _hasSel, _selecting;
+    Blueprint? _clipboard;
+    Blueprint? _pasting;                      // what follows the mouse in paste mode
+    (int X, int Y, int OX, int OY, int Ver) _fitKey = (int.MinValue, 0, 0, 0, 0);
+    TileBoard.PasteFit _fit;
+    int _version;                             // bumps on every board change, for caching the paste check
+    bool _showBlueprints;
+    string? _naming;                          // the name being typed for a new blueprint
+    Blueprint? _toSave;
+    RectF _bpButton;
+    float _bpScroll;
+
+    bool Overlay => _showLevels || _showBlueprints || _naming is not null;    string _toast = "";
     double _toastT;
     Color4 _toastColor = Theme.Text;
 
@@ -142,6 +157,7 @@ public sealed class Game
         {
             _keyboard ??= kb;
             kb.KeyDown += OnKeyDown;
+            kb.KeyChar += OnKeyChar;
         }
 
         int start = _levels.FindIndex(l => l.Id == _save.LastLevel);
@@ -172,6 +188,8 @@ public sealed class Game
         _scroll = 0;
         _steps = 0;
         _painting = _leftDown = _rightDown = _gateDragging = _termDragging = _panning = false;
+        _hasSel = _selecting = false;
+        _pasting = null;
         RecenterCamera();
         _save.LastLevel = lv.Id;
         _save.Write();
@@ -262,6 +280,7 @@ public sealed class Game
 
     void Changed()
     {
+        _version++;
         Recompile();
         Array.Clear(_results);
         _solvedNow = false;
@@ -354,7 +373,7 @@ public sealed class Game
 
     void UpdateCamera(double dt)
     {
-        if (_keyboard is { } kb && !_showLevels)
+        if (_keyboard is { } kb && !Overlay)
         {
             float step = (float)(700 * dt) / _zoom;
             if (kb.IsKeyPressed(Key.Left)) _camX -= step;
@@ -366,7 +385,8 @@ public sealed class Game
         // grow the board to cover the view (plus a margin), but never in the middle of a stroke or drag:
         // growing to the left or up shifts every array coordinate the input code may be holding
         if (_leftDown || _rightDown || _painting || _gateDragging || _termDragging || _board.W <= 0) return;
-        const int margin = 6;
+        int pad = _pasting is { } bp ? Math.Max(bp.W, bp.H) : 0;   // room for a paste ghost at the edge of the view
+        int margin = 6 + pad;
         float halfW = _board.W / 2 / _zoom, halfH = _board.H / 2 / _zoom;
         if (_tiles.EnsureCovers((int)MathF.Floor(_camX - halfW) - margin, (int)MathF.Floor(_camY - halfH) - margin,
                                 (int)MathF.Ceiling(_camX + halfW) + margin, (int)MathF.Ceiling(_camY + halfH) + margin))
@@ -391,6 +411,7 @@ public sealed class Game
         _side = new RectF(_W - SideW, TopH, SideW, _H - TopH - BottomH);
         _palette = new RectF(_board.X + 14, _board.Y + 10, 190, PaletteH - 16);
         _paletteIn = _paletteOut = default;
+        _bpButton = new RectF(_board.Right - 14 - 180, _palette.Y, 180, _palette.H);
         if (Level.FreeTerminals)
         {
             _paletteIn = new RectF(_palette.Right + 10, _palette.Y, 150, _palette.H);
@@ -583,7 +604,8 @@ public sealed class Game
         {
             foreach (var (r, action) in _buttons)
                 if (r.Contains(_mouse)) { action(); return; }
-            if (_showLevels) { _showLevels = false; return; }
+            if (_naming is not null) return;
+            if (_showLevels || _showBlueprints) { _showLevels = _showBlueprints = false; return; }
 
             if (_side.Contains(_mouse))
             {
@@ -592,6 +614,19 @@ public sealed class Game
                 return;
             }
             if (_rightDown) return;
+
+            if (_pasting is not null)
+            {
+                if (_board.Contains(_mouse)) PasteAt();
+                return;
+            }
+            if (_board.Contains(_mouse) && ShiftDown())
+            {
+                _selecting = _hasSel = true;
+                _selA = _selB = World(TileAt(_mouse));
+                return;
+            }
+            _hasSel = false;
 
             _press = HitPin(_mouse);
             _pressTile = TileAt(_mouse);
@@ -606,7 +641,7 @@ public sealed class Game
         }
         else if (button == MouseButton.Middle)
         {
-            if (_tiles.Infinite && _board.Contains(_mouse) && !_showLevels)
+            if (_tiles.Infinite && _board.Contains(_mouse) && !Overlay)
             {
                 _panning = true;
                 _panLast = _mouse;
@@ -616,7 +651,9 @@ public sealed class Game
         {
             if (_painting) { CancelPaint(); return; }
             if (_gateDragging || _termDragging) { _gateDragging = _termDragging = _leftDown = false; return; }
-            if (_showLevels) { _showLevels = false; return; }
+            if (_naming is not null) return;
+            if (_showLevels || _showBlueprints) { _showLevels = _showBlueprints = false; return; }
+            if (_pasting is not null) { _pasting = null; return; }
             if (_leftDown) return;
             RightPress(_mouse);
         }
@@ -677,6 +714,7 @@ public sealed class Game
             _camY -= (p.Y - _panLast.Y) / _zoom;
             _panLast = p;
         }
+        if (_selecting) _selB = World(TileAt(_mouse));
         if (_leftDown && !_painting && !_gateDragging && Vector2.Distance(_mouse, _pressPos) > 4)
         {
             if (_pressPalette || _pressGate >= 0) BeginGateDrag();
@@ -947,6 +985,12 @@ public sealed class Game
             }
             return;
         }
+        if (button == MouseButton.Left && _selecting)
+        {
+            _selecting = false;
+            _selB = World(TileAt(_mouse));
+            return;
+        }
         if (button != MouseButton.Left || !_leftDown) return;
         _leftDown = false;
 
@@ -1012,24 +1056,54 @@ public sealed class Game
 
     void OnScroll(float dy)
     {
+        if (_showBlueprints) { _bpScroll = MathF.Max(0, _bpScroll - dy * 40); return; }
         if (_side.Contains(_mouse)) _scroll -= dy * 3;
-        else if (_tiles.Infinite && _board.Contains(_mouse) && !_showLevels) ZoomAt(_mouse, MathF.Pow(1.15f, dy));
+        else if (_tiles.Infinite && _board.Contains(_mouse) && !Overlay) ZoomAt(_mouse, MathF.Pow(1.15f, dy));
+    }
+
+    void OnKeyChar(IKeyboard kb, char ch)
+    {
+        if (_naming is null || ch < ' ' || ch > '~' || _naming.Length >= 24) return;
+        _naming += char.ToUpperInvariant(ch);
     }
 
     void OnKeyDown(IKeyboard kb, Key key, int scancode)
     {
         bool ctrl = kb.IsKeyPressed(Key.ControlLeft) || kb.IsKeyPressed(Key.ControlRight);
+        if (_naming is not null)
+        {
+            // the name prompt takes the keyboard; letters arrive through OnKeyChar
+            if (key == Key.Backspace && _naming.Length > 0) _naming = _naming[..^1];
+            else if (key is Key.Enter or Key.KeypadEnter) FinishSaving();
+            else if (key == Key.Escape) { _naming = null; _toSave = null; }
+            return;
+        }
+        if (_showBlueprints && key is not (Key.Escape or Key.B)) return;
         switch (key)
         {
             case Key.Z when ctrl: Undo(); break;
-            case Key.T:
+            case Key.C when ctrl: CopySelection(cut: false); break;
+            case Key.X when ctrl: CopySelection(cut: true); break;
+            case Key.V when ctrl:
+                if (_clipboard is null) Toast("Nothing copied yet: Shift+drag to select, then Ctrl+C", Theme.Dim2);
+                else BeginPaste(_clipboard);
+                break;
+            case Key.S when ctrl: SaveSelectionAsBlueprint(); break;
+            case Key.A when ctrl: SelectAll(); break;
+            case Key.Delete:
+            case Key.Backspace: DeleteSelection(); break;
+            case Key.B when !ctrl: _showBlueprints = !_showBlueprints; _bpScroll = 0; break;
+            case Key.T when !ctrl:
             case Key.Enter: RunTests(); break;
             case Key.Space: _paused = !_paused; break;
-            case Key.S when _paused: _c.Step(); _steps++; break;
-            case Key.R: ResetSim(); break;
+            case Key.S when _paused && !ctrl: _c.Step(); _steps++; break;
+            case Key.R when !ctrl: ResetSim(); break;
             case Key.Home when _tiles.Infinite: RecenterCamera(); break;
             case Key.Escape:
                 if (_painting) CancelPaint(); else if (_gateDragging || _termDragging) _gateDragging = _termDragging = _leftDown = false;
+                else if (_showBlueprints) _showBlueprints = false;
+                else if (_pasting is not null) _pasting = null;
+                else if (_hasSel) _hasSel = _selecting = false;
                 else _showLevels = !_showLevels;
                 break;
             case Key.L: _showLevels = !_showLevels; break;
@@ -1068,6 +1142,18 @@ public sealed class Game
             _rowRects.Clear();
             DrawLevelMenu();
         }
+        if (_showBlueprints)
+        {
+            _buttons.Clear();
+            _rowRects.Clear();
+            DrawBlueprintMenu();
+        }
+        if (_naming is not null)
+        {
+            _buttons.Clear();
+            _rowRects.Clear();
+            DrawNamePrompt();
+        }
         DrawToast();
 
         var bg = Theme.Bg;
@@ -1096,7 +1182,7 @@ public sealed class Game
 
         // hovered cell
         var hover = TileAt(_mouse);
-        if (!_showLevels && _tiles.Paintable(hover.X, hover.Y) && HitPin(_mouse).Kind == PinKind.None)
+        if (!Overlay && _tiles.Paintable(hover.X, hover.Y) && HitPin(_mouse).Kind == PinKind.None)
             _b.RectOutline(_gx + hover.X * _t, _gy + hover.Y * _t, _t, _t, 1.5f, Theme.Accent.WithAlpha(0.6f));
 
         for (int g = 0; g < _c.Gates.Length; g++)
@@ -1107,7 +1193,7 @@ public sealed class Game
         for (int o = 0; o < _c.OutputDrivers.Length; o++)
             if (_tiles.IsTerminalPlaced(true, o)) DrawOutputTerminal(o, match);
 
-        var hoverPin = _showLevels || _gateDragging || _termDragging ? PinRef.None : HitPin(_mouse);
+        var hoverPin = Overlay || _gateDragging || _termDragging ? PinRef.None : HitPin(_mouse);
         foreach (var p in AllPins())
             DrawPin(PinPos(p), PinValue(p), IsDriven(p), p == hoverPin);
 
@@ -1119,12 +1205,15 @@ public sealed class Game
         }
         if (_gateDragging) DrawGateGhost();
         if (_termDragging) DrawTermGhost();
+        DrawSelection();
+        if (_pasting is not null && !Overlay && _board.Contains(_mouse)) DrawPasteGhost();
+        DrawBlueprintButton();
     }
 
     /// <summary>ADD INPUT / ADD OUTPUT: drag from it to place a terminal; drop a terminal on it to remove one.</summary>
     void DrawTermPalette(RectF r, bool output)
     {
-        bool hover = r.Contains(_mouse) && !_showLevels && !_painting;
+        bool hover = r.Contains(_mouse) && !Overlay && !_painting;
         bool dropRemoves = hover && ((_termDragging && _dragTerm >= 0) || (_gateDragging && _dragGate >= 0));
         _b.RoundRect(r.X, r.Y, r.W, r.H, 6, dropRemoves ? Theme.Fail.WithAlpha(0.25f) : hover ? Theme.ButtonHi : Theme.Panel);
         _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 1.5f, dropRemoves ? Theme.Fail : Theme.PanelEdge);
@@ -1171,7 +1260,7 @@ public sealed class Game
     {
         var r = _palette;
         int free = _tiles.GateCapacity - _tiles.PlacedCount;
-        bool hover = r.Contains(_mouse) && !_showLevels && !_painting;
+        bool hover = r.Contains(_mouse) && !Overlay && !_painting;
         bool dropRemoves = _gateDragging && _dragGate >= 0 && hover;
         _b.RoundRect(r.X, r.Y, r.W, r.H, 6, dropRemoves ? Theme.Fail.WithAlpha(0.25f) : hover ? Theme.ButtonHi : Theme.Panel);
         _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 1.5f, dropRemoves ? Theme.Fail : Theme.PanelEdge);
@@ -1306,7 +1395,7 @@ public sealed class Game
     {
         var r = InTerm(i);
         bool on = _c.Inputs[i];
-        bool hover = r.Contains(_mouse) && !_painting && !_showLevels;
+        bool hover = r.Contains(_mouse) && !_painting && !Overlay;
         _b.RoundRect(r.X, r.Y, r.W, r.H, 6, hover ? Theme.ButtonHi : Theme.Panel);
         _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 2, on ? Theme.On : Theme.PanelEdge);
         _b.Text(InName(i), r.X + 5 * _ts, r.Center.Y - 3.5f * _ts, _ts, Theme.Accent);
@@ -1491,7 +1580,7 @@ public sealed class Game
             var row = lv.Tests[r];
             var rect = new RectF(x - 6, y - 3, w + 12, rowH);
             if (r == match) _b.Rect(rect.X, rect.Y, rect.W, rect.H, Theme.RowHi);
-            else if (rect.Contains(_mouse) && !_showLevels) _b.Rect(rect.X, rect.Y, rect.W, rect.H, Theme.RowHover);
+            else if (rect.Contains(_mouse) && !Overlay) _b.Rect(rect.X, rect.Y, rect.W, rect.H, Theme.RowHover);
             _rowRects.Add((r, rect));
 
             if (lv.Sequential) _b.Text((r + 1).ToString(), x, y, s, Theme.Dim);
@@ -1547,6 +1636,14 @@ public sealed class Game
         if (_showLevels) return "Pick a level. Esc closes this menu.";
         if (_painting) return "Painting. Straight across a wire makes a crossing; turning or stopping on it joins it. Esc cancels.";
         if (_rightDown) return "Erasing cells.";
+        if (_showBlueprints) return "Click a blueprint to place it. Save new ones by selecting part of a circuit and pressing Ctrl+S. Esc closes.";
+        if (_naming is not null) return "Type a name for the blueprint. Enter saves, Esc cancels.";
+        if (_pasting is not null)
+            return "Click to place" + (_pasting.Name.Length > 0 ? " " + _pasting.Name : "") +
+                   " (again for more copies). Right-click or Esc stops. Amber: it will touch or clear existing wires.";
+        if (_selecting) return "Selecting. Gates count when their whole body is inside.";
+        if (_hasSel) return "Selection: Ctrl+C copy, Ctrl+X cut, Del delete, Ctrl+S save as blueprint, Ctrl+V paste. Esc clears.";
+        if (_bpButton.Contains(_mouse)) return "Saved blueprints (B). Shift+drag to select part of a circuit, Ctrl+S to save it.";
         if (_gateDragging)
             return _dragGate >= 0
                 ? "Moving a gate. Wires under the drop spot are cleared (amber outline). Drop on ADD GATE to remove it. Esc cancels."
@@ -1607,8 +1704,8 @@ public sealed class Game
             return "Empty cell. Click or drag to make cells conductive.";
         }
         return _tiles.Infinite
-            ? "Drag to paint cells, right-drag to erase. Middle-drag or arrows pan, wheel zooms, Home recenters."
-            : "Drag to paint conductive cells, right-drag to erase. Click unwired pins to toggle. T test, Ctrl+Z undo, Esc levels.";
+            ? "Drag to paint, right-drag to erase. Shift+drag selects, B blueprints. Middle-drag or arrows pan, wheel zooms."
+            : "Drag to paint, right-drag to erase. Shift+drag selects (copy, paste, blueprints), B blueprints. T test, Ctrl+Z undo.";
     }
 
     void DrawLevelMenu()
@@ -1650,6 +1747,275 @@ public sealed class Game
             int index = i;
             _buttons.Add((r, () => { _showLevels = false; LoadLevel(index); }));
         }
+    }
+
+    // ================================================================== selection, clipboard, blueprints
+
+    bool ShiftDown() => _keyboard is { } kb && (kb.IsKeyPressed(Key.ShiftLeft) || kb.IsKeyPressed(Key.ShiftRight));
+
+    (int X, int Y) World((int X, int Y) a) => (a.X + _tiles.OX, a.Y + _tiles.OY);
+
+    /// <summary>The selection in array cells, inclusive.</summary>
+    (int X0, int Y0, int X1, int Y1) SelRect() => (
+        Math.Min(_selA.X, _selB.X) - _tiles.OX, Math.Min(_selA.Y, _selB.Y) - _tiles.OY,
+        Math.Max(_selA.X, _selB.X) - _tiles.OX, Math.Max(_selA.Y, _selB.Y) - _tiles.OY);
+
+    Blueprint? CaptureSelection()
+    {
+        if (!_hasSel) { Toast("Nothing selected: Shift+drag over part of the circuit first", Theme.Dim2); return null; }
+        var (x0, y0, x1, y1) = SelRect();
+        var bp = _tiles.Capture(_c, x0, y0, x1, y1);
+        if (bp is null) Toast("The selection has no gates or wires", Theme.Dim2);
+        return bp;
+    }
+
+    void CopySelection(bool cut)
+    {
+        if (CaptureSelection() is not { } bp) return;
+        _clipboard = bp;
+        if (cut) DeleteSelection(toast: false);
+        Toast($"{(cut ? "Cut" : "Copied")} {Describe(bp)}. Ctrl+V to paste", Theme.Accent);
+    }
+
+    void DeleteSelection(bool toast = true)
+    {
+        if (!_hasSel) return;
+        var (x0, y0, x1, y1) = SelRect();
+        PushUndo();
+        foreach (int g in _tiles.DeleteRegion(x0, y0, x1, y1))
+        {
+            Array.Clear(_c.Gates[g].Fixed);
+            _c.Gates[g].Output = false;
+        }
+        _hasSel = false;
+        Changed();
+        if (toast) Toast("Deleted the selection (Ctrl+Z to undo)", Theme.Dim2);
+    }
+
+    void SelectAll()
+    {
+        var (x, y, w, h) = _tiles.Infinite ? _tiles.ContentBounds() : (_tiles.OX, _tiles.OY, _tiles.Width, _tiles.Height);
+        _selA = (x, y);
+        _selB = (x + w - 1, y + h - 1);
+        _hasSel = true;
+    }
+
+    static string Describe(Blueprint bp)
+    {
+        int cells = bp.Cells.Count(ch => ch != '0');
+        return $"{bp.GateCount} gate{(bp.GateCount == 1 ? "" : "s")}, {cells} cell{(cells == 1 ? "" : "s")}";
+    }
+
+    void BeginPaste(Blueprint bp)
+    {
+        _pasting = bp;
+        _hasSel = false;
+        _fitKey = (int.MinValue, 0, 0, 0, 0);
+        if (Level.UnlimitedGates) GrowGates(Math.Max(_c.Gates.Length, _tiles.PlacedCount + bp.GateCount));
+    }
+
+    /// <summary>Where the paste ghost's top-left cell is: centred on the mouse.</summary>
+    (int X, int Y) PasteOrigin(Blueprint bp)
+    {
+        var t = TileAt(_mouse);
+        return (t.X - bp.W / 2, t.Y - bp.H / 2);
+    }
+
+    TileBoard.PasteFit PasteFitAt(Blueprint bp, int x, int y)
+    {
+        var key = (x, y, _tiles.OX, _tiles.OY, _version);
+        if (key != _fitKey)
+        {
+            _fit = _tiles.CheckPaste(bp, x, y, _c.Inputs.Length, _c.OutputDrivers.Length);
+            _fitKey = key;
+        }
+        return _fit;
+    }
+
+    void PasteAt()
+    {
+        var bp = _pasting!;
+        int free = _tiles.GateCapacity - _tiles.PlacedCount;
+        if (bp.GateCount > free)
+        {
+            if (Level.UnlimitedGates) GrowGates(Math.Max(_c.Gates.Length * 2, _tiles.PlacedCount + bp.GateCount));
+            else
+            {
+                Toast($"This needs {bp.GateCount} gates and only {free} of {_tiles.GateCapacity} are left", Theme.Warn);
+                return;
+            }
+        }
+        var (x, y) = PasteOrigin(bp);
+        if (PasteFitAt(bp, x, y) == TileBoard.PasteFit.Blocked)
+        {
+            Toast("It doesn't fit there: gates need room for their pins, and cells can't go under gates or terminals", Theme.Warn);
+            return;
+        }
+        PushUndo();
+        _tiles.Paste(bp, _c, x, y);
+        Changed();
+    }
+
+    void SaveSelectionAsBlueprint()
+    {
+        if (CaptureSelection() is not { } bp) return;
+        _toSave = bp;
+        _naming = "";
+    }
+
+    void FinishSaving()
+    {
+        if (_toSave is not { } bp) { _naming = null; return; }
+        string name = (_naming ?? "").Trim();
+        if (name.Length == 0) name = $"BLUEPRINT {_save.Blueprints.Count + 1}";
+        bp.Name = name;
+        int existing = _save.Blueprints.FindIndex(b => b.Name == name);
+        if (existing >= 0) _save.Blueprints[existing] = bp; else _save.Blueprints.Add(bp);
+        _save.Write();
+        _naming = null;
+        _toSave = null;
+        _hasSel = false;
+        Toast($"{(existing >= 0 ? "Replaced" : "Saved")} blueprint {name} ({Describe(bp)}). B to place it", Theme.Pass);
+    }
+
+    void DrawSelection()
+    {
+        if (!_hasSel) return;
+        var (x0, y0, x1, y1) = SelRect();
+        float x = _gx + x0 * _t, y = _gy + y0 * _t, w = (x1 - x0 + 1) * _t, h = (y1 - y0 + 1) * _t;
+        _b.Rect(x, y, w, h, Theme.Accent.WithAlpha(0.08f));
+        _b.RectOutline(x, y, w, h, 2, Theme.Accent);
+        _b.Text($"{x1 - x0 + 1}x{y1 - y0 + 1}", x, y - 16, 1.5f, Theme.Accent);
+    }
+
+    /// <summary>A blueprint drawn as cells and gate bodies, at (x,y) with cell size s.</summary>
+    void DrawBlueprintShape(Blueprint bp, float x, float y, float s, Color4 cell, Color4 gate)
+    {
+        float inset = MathF.Max(0.5f, s * 0.08f);
+        for (int j = 0; j < bp.H; j++)
+            for (int i = 0; i < bp.W; i++)
+            {
+                char ch = bp.Cells[j * bp.W + i];
+                if (ch == '0') continue;
+                float cx = x + i * s, cy = y + j * s;
+                if (ch == 'x')
+                {
+                    _b.Rect(cx, cy + s * 0.3f, s, s * 0.4f, cell);
+                    _b.Rect(cx + s * 0.3f, cy, s * 0.4f, s, cell);
+                }
+                else _b.Rect(cx + inset, cy + inset, s - 2 * inset, s - 2 * inset, cell);
+            }
+        for (int k = 0; k < bp.GateCount; k++)
+        {
+            float gx = x + bp.Gates[3 * k] * s, gy = y + bp.Gates[3 * k + 1] * s, b = TileBoard.Body * s;
+            _b.RoundRect(gx, gy, b, b, s * 0.35f, gate);
+        }
+    }
+
+    void DrawPasteGhost()
+    {
+        var bp = _pasting!;
+        var (x, y) = PasteOrigin(bp);
+        int free = _tiles.GateCapacity - _tiles.PlacedCount;
+        var fit = bp.GateCount > free && !Level.UnlimitedGates ? TileBoard.PasteFit.Blocked : PasteFitAt(bp, x, y);
+        var col = fit switch
+        {
+            TileBoard.PasteFit.Fits => Theme.Accent,
+            TileBoard.PasteFit.ClearsWires => Theme.Warn,
+            _ => Theme.Fail,
+        };
+        float px = _gx + x * _t, py = _gy + y * _t;
+        _b.Rect(px, py, bp.W * _t, bp.H * _t, col.WithAlpha(0.06f));
+        DrawBlueprintShape(bp, px, py, _t, col.WithAlpha(0.45f), col.WithAlpha(0.3f));
+        _b.RectOutline(px, py, bp.W * _t, bp.H * _t, 2, col);
+    }
+
+    void DrawBlueprintButton()
+    {
+        var r = _bpButton;
+        bool hover = r.Contains(_mouse) && !Overlay && !_painting;
+        _b.RoundRect(r.X, r.Y, r.W, r.H, 6, hover ? Theme.ButtonHi : Theme.Panel);
+        _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 1.5f, Theme.PanelEdge);
+        // a small stack of sheets
+        float ix = r.X + 12, iy = r.Y + 9, s = r.H - 18;
+        _b.RoundRectOutline(ix + 5, iy, s, s - 5, 2, 1.5f, Theme.Dim);
+        _b.RoundRect(ix, iy + 5, s, s - 5, 2, Theme.Panel);
+        _b.RoundRectOutline(ix, iy + 5, s, s - 5, 2, 1.5f, Theme.Accent);
+        float tx = ix + s + 16;
+        _b.Text("BLUEPRINTS", tx, r.Y + 7, 2, Theme.Text);
+        _b.Text($"{_save.Blueprints.Count} SAVED", tx, r.Y + r.H - 17, 2, Theme.Dim2);
+        if (!Overlay) _buttons.Add((r, () => { _showBlueprints = true; _bpScroll = 0; }));
+    }
+
+    void DrawBlueprintMenu()
+    {
+        _b.Rect(0, 0, _W, _H, new Color4(0, 0, 0, 0.65f));
+        const float bw = 300, bh = 170, gap = 12;
+        int cols = Math.Clamp((int)((_W - 80 + gap) / (bw + gap)), 1, 4);
+        var list = _save.Blueprints;
+        int rows = Math.Max(1, (list.Count + cols - 1) / cols);
+        float pw = cols * bw + (cols - 1) * gap + 48;
+        float ph = MathF.Min(rows * (bh + gap) - gap + 130, _H - 20);
+        float px = (_W - pw) / 2, py = MathF.Max(10, (_H - ph) / 2);
+
+        _b.RoundRect(px, py, pw, ph, 12, Theme.Panel);
+        _b.RoundRectOutline(px, py, pw, ph, 12, 2, Theme.PanelEdge);
+        _b.Text("BLUEPRINTS", px + 24, py + 22, 3, Theme.Text);
+        _b.Text("SHIFT+DRAG TO SELECT, CTRL+S TO SAVE. CLICK ONE TO PLACE IT.", px + 24, py + 56, 1.5f, Theme.Dim2);
+        Button(new RectF(px + pw - 24 - 44, py + 16, 44, 34), "X", () => _showBlueprints = false);
+
+        if (list.Count == 0)
+        {
+            _b.Text("NO BLUEPRINTS YET.", px + 24, py + 90, 2, Theme.Dim);
+            return;
+        }
+        float top = py + 84, bottom = py + ph - 16;
+        float maxScroll = MathF.Max(0, rows * (bh + gap) - gap - (bottom - top));
+        _bpScroll = MathF.Min(_bpScroll, maxScroll);
+        for (int i = 0; i < list.Count; i++)
+        {
+            var bp = list[i];
+            var r = new RectF(px + 24 + i % cols * (bw + gap), top + i / cols * (bh + gap) - _bpScroll, bw, bh);
+            if (r.Y < top - 1 || r.Bottom > bottom + 1) continue;   // whole cards only
+            bool hover = r.Contains(_mouse);
+            _b.RoundRect(r.X, r.Y, r.W, r.H, 8, hover ? Theme.ButtonHi : Theme.Button);
+            _b.Text(bp.Name, r.X + 14, r.Y + 14, 2, Theme.Text);
+            _b.Text($"{bp.GateCount} GATE{(bp.GateCount == 1 ? "" : "S")}  {bp.W}x{bp.H}", r.X + 14, r.Y + 38, 1.5f, Theme.Dim2);
+
+            // preview, fitted into the card's lower part
+            var area = new RectF(r.X + 14, r.Y + 58, r.W - 28, r.H - 68);
+            float s = MathF.Min(MathF.Min(area.W / bp.W, area.H / bp.H), 8);
+            DrawBlueprintShape(bp, area.X, area.Y + (area.H - bp.H * s) / 2, s, Theme.WireOff, Theme.GateEdge);
+
+            int index = i;
+            Button(new RectF(r.Right - 56, r.Y + 10, 46, 26), "DEL", () =>
+            {
+                Toast($"Deleted blueprint {list[index].Name}", Theme.Dim2);
+                list.RemoveAt(index);
+                _save.Write();
+            }, scale: 1.5f);
+            _buttons.Add((r, () => { _showBlueprints = false; BeginPaste(list[index]); }));
+        }
+    }
+
+    void DrawNamePrompt()
+    {
+        _b.Rect(0, 0, _W, _H, new Color4(0, 0, 0, 0.55f));
+        float pw = 520, ph = 170, px = (_W - pw) / 2, py = (_H - ph) / 2;
+        _b.RoundRect(px, py, pw, ph, 12, Theme.Panel);
+        _b.RoundRectOutline(px, py, pw, ph, 12, 2, Theme.PanelEdge);
+        _b.Text("SAVE AS BLUEPRINT", px + 24, py + 20, 3, Theme.Text);
+        if (_toSave is { } bp) _b.Text(Describe(bp).ToUpperInvariant(), px + 24, py + 52, 1.5f, Theme.Dim2);
+        var field = new RectF(px + 24, py + 76, pw - 48, 40);
+        _b.RoundRect(field.X, field.Y, field.W, field.H, 6, Theme.Bg);
+        _b.RoundRectOutline(field.X, field.Y, field.W, field.H, 6, 2, Theme.Accent);
+        string text = _naming ?? "";
+        _b.Text(text.Length == 0 ? $"BLUEPRINT {_save.Blueprints.Count + 1}" : text, field.X + 12, field.Y + 13, 2,
+            text.Length == 0 ? Theme.Dim : Theme.Text);
+        if (Environment.TickCount64 / 500 % 2 == 0)
+            _b.Rect(field.X + 12 + Batch2D.TextWidth(text, 2) + (text.Length == 0 ? 0 : 2), field.Y + 10, 2, 20, Theme.Accent);
+        _b.Text("ENTER SAVES, ESC CANCELS", px + 24, py + 130, 1.5f, Theme.Dim2);
+        Button(new RectF(px + pw - 24 - 90, py + 124, 90, 30), "SAVE", FinishSaving, primary: true);
     }
 
     void DrawToast()

@@ -326,6 +326,40 @@ static partial class SelfTest
             Check(fb.PlacedTerminals(false) == 0, "free terminals: clearing the board removes them");
         }
 
+        // copy and paste: a gate with fixed pins, wires and a crossing come out the same somewhere else
+        {
+            var bb = new TileBoard(4, 4, 4, 1, 1, 40, 20);
+            var bc = new Circuit(4, 4, 1, 1);
+            bb.Place(0, 5, 5);
+            bc.Gates[0].Fixed[GateCell.W] = bc.Gates[0].Fixed[GateCell.Z] = true;
+            Paint(bb, (2, 5), (4, 5));                      // into pin A
+            Paint(bb, (2, 10), (8, 10));                    // a horizontal run...
+            Paint(bb, (5, 9), (5, 11));                     // ...crossed by a vertical one
+            bb.Set(5, 10, TileBoard.Crossing);
+            var bp = bb.Capture(bc, 1, 3, 9, 12)!;
+            Check(bp.GateCount == 1 && bp.Cells.Contains('x') && bp.W == 7 && bp.H == 7,      // content spans x 2..8, y 5..11
+                $"copy: captured {bp.GateCount} gate, {bp.W}x{bp.H}, crossing kept");
+            Check(bb.CheckPaste(bp, 3, 4, 1, 1) == TileBoard.PasteFit.Blocked, "paste: refused on top of the original");
+            Check(bb.CheckPaste(bp, 20, 4, 1, 1) == TileBoard.PasteFit.Fits, "paste: fits in free space");
+            var json = System.Text.Json.JsonSerializer.Serialize(bp);
+            var back = System.Text.Json.JsonSerializer.Deserialize<Blueprint>(json)!;
+            var pasted = bb.Paste(back, bc, 20, 4);
+            int g = pasted.Single();
+            // the paste moved everything by (+18, -1)
+            bool same = bb.BodyOrigin(g) == (23, 4) && bc.Gates[g].Fixed.SequenceEqual(bc.Gates[0].Fixed);
+            for (int y = 5; y <= 11; y++)
+                for (int x = 2; x <= 8; x++)
+                    same &= bb.Cell[bb.Index(x, y)] == bb.Cell[bb.Index(x + 18, y - 1)];
+            Check(same && bb.PlacedCount == 2, "paste: gate, fixed pins, wires and crossing match the original");
+            var removed = bb.DeleteRegion(19, 3, 28, 12);
+            Check(removed.SequenceEqual([g]) && bb.PlacedCount == 1 && !bb.Conductive(25, 9) && bb.Conductive(5, 10),
+                "delete: removes the selected gate and cells, leaves the rest");
+            var full = new TileBoard(1, 1, 4, 1, 1, 40, 20);
+            Check(full.CheckPaste(bp, 20, 4, 1, 1) == TileBoard.PasteFit.Fits && full.GateCapacity == 1, "paste: fits when a slot is free");
+            full.Place(0, 30, 10);
+            Check(full.CheckPaste(bp, 10, 4, 1, 1) == TileBoard.PasteFit.Blocked, "paste: refused with no gate slots left");
+        }
+
         // only placed gates are simulated: an unplaced gate stays at 0 even with W fixed to 1
         {
             var sim = new Circuit(2, 2, 1, 1);

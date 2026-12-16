@@ -124,6 +124,8 @@ public sealed class SaveData
     public Dictionary<string, int> Best { get; set; } = new();
     public Dictionary<string, CircuitDto> Circuits { get; set; } = new();
     public string? LastLevel { get; set; }
+    /// <summary>Saved blueprints, shared by every level.</summary>
+    public List<Blueprint> Blueprints { get; set; } = new();
 
     static readonly JsonSerializerOptions Options = new() { WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
@@ -159,4 +161,22 @@ public sealed class SaveData
             Console.WriteLine($"Could not write save file: {e.Message}");
         }
     }
+}
+
+/// <summary>
+/// A piece of circuit that can be pasted: a rectangle of cells plus the gates inside it, with their fixed pin
+/// values. Used for the clipboard and for saved blueprints. Inputs and outputs are not part of it.
+/// </summary>
+public sealed class Blueprint
+{
+    public string Name { get; set; } = "";
+    public int W { get; set; }
+    public int H { get; set; }
+    /// <summary>One char per cell, row by row: '0' empty, '1' conductive, 'x' crossing.</summary>
+    public string Cells { get; set; } = "";
+    /// <summary>Per gate: body top-left x, y (relative to the blueprint), and its fixed-pin mask.</summary>
+    public List<int> Gates { get; set; } = new();
+
+    [JsonIgnore] public int GateCount => Gates.Count / 3;
+    [JsonIgnore] public bool IsEmpty => GateCount == 0 && !Cells.Any(ch => ch != '0');
 }
