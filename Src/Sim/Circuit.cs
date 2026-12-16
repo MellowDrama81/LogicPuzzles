@@ -41,6 +41,13 @@ public sealed class Circuit
     public readonly Node[] OutputDrivers;
     bool[] _next;
 
+    /// <summary>
+    /// Indices of the gates that take part in the simulation. Every gate by default; a board where gates are
+    /// placed sets it to just the placed ones (<see cref="SetActive"/>), so idle slots cost nothing.
+    /// </summary>
+    int[] _active;
+    bool _allActive = true;
+    public ReadOnlySpan<int> Active => _active;
     public Circuit(int cols, int rows, int inputCount, int outputCount)
     {
         Cols = cols;
@@ -50,6 +57,7 @@ public sealed class Circuit
         Inputs = new bool[inputCount];
         OutputDrivers = new Node[outputCount];
         _next = new bool[Gates.Length];
+        _active = Enumerable.Range(0, Gates.Length).ToArray();
     }
 
     /// <summary>Adds gate slots (all unwired, fixed values 0) until there are at least <paramref name="count"/>.</summary>
@@ -62,6 +70,17 @@ public sealed class Circuit
         for (int i = old; i < count; i++) gates[i] = new GateCell();
         Gates = gates;
         _next = new bool[count];
+        if (_allActive) _active = Enumerable.Range(0, count).ToArray();
+    }
+
+    /// <summary>Simulates only these gates from now on. Gates left out keep their output at 0.</summary>
+    public void SetActive(IEnumerable<int> gates)
+    {
+        _active = gates.ToArray();
+        _allActive = false;
+        var active = new HashSet<int>(_active);
+        for (int i = 0; i < Gates.Length; i++)
+            if (!active.Contains(i)) Gates[i].Output = false;
     }
 
     public bool Value(Node n) => n.Kind switch
@@ -85,14 +104,14 @@ public sealed class Circuit
     /// <summary>Advances one tick. Returns true if any gate output changed.</summary>
     public bool Step()
     {
-        for (int i = 0; i < Gates.Length; i++)
+        foreach (int i in _active)
         {
             int sel = SelectIndex(PinValue(i, GateCell.A), PinValue(i, GateCell.B));
             Gates[i].Selected = sel;
             _next[i] = PinValue(i, GateCell.W + sel);
         }
         bool changed = false;
-        for (int i = 0; i < Gates.Length; i++)
+        foreach (int i in _active)
         {
             if (Gates[i].Output != _next[i]) changed = true;
             Gates[i].Output = _next[i];
@@ -111,7 +130,7 @@ public sealed class Circuit
     public void ResetState()
     {
         foreach (var g in Gates) g.Output = false;
-        for (int i = 0; i < Gates.Length; i++)
+        foreach (int i in _active)
             Gates[i].Selected = SelectIndex(PinValue(i, GateCell.A), PinValue(i, GateCell.B));
     }
 
@@ -119,6 +138,7 @@ public sealed class Circuit
     {
         var c = new Circuit(Cols, Rows, Inputs.Length, OutputDrivers.Length);
         c.EnsureGateCount(Gates.Length);
+        if (!_allActive) { c._active = (int[])_active.Clone(); c._allActive = false; }
         for (int i = 0; i < Gates.Length; i++)
         {
             Array.Copy(Gates[i].Drivers, c.Gates[i].Drivers, GateCell.PinCount);
@@ -132,8 +152,8 @@ public sealed class Circuit
 
     public bool HasFanout(Node n)
     {
-        foreach (var g in Gates)
-            foreach (var d in g.Drivers)
+        foreach (int i in _active)
+            foreach (var d in Gates[i].Drivers)
                 if (d == n) return true;
         foreach (var d in OutputDrivers)
             if (d == n) return true;
@@ -153,7 +173,7 @@ public sealed class Circuit
     public int UsedCount()
     {
         int n = 0;
-        for (int i = 0; i < Gates.Length; i++)
+        foreach (int i in _active)
             if (IsUsed(i)) n++;
         return n;
     }

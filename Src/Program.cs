@@ -275,6 +275,23 @@ static class SelfTest
             Check(board.GateCapacity == 100 && board.FreeSlot() == 0, "unlimited: board grows matching gate slots");
         }
 
+        // only placed gates are simulated: an unplaced gate stays at 0 even with W fixed to 1
+        {
+            var sim = new Circuit(2, 2, 1, 1);
+            var board = new TileBoard(2, 2, 4, 1, 1);
+            sim.Gates[0].Fixed[GateCell.W] = true;    // not placed
+            sim.Gates[1].Fixed[GateCell.W] = true;    // placed
+            var o = board.GridOrigin(1);
+            board.Place(1, o.X, o.Y);
+            board.Compile(sim);
+            sim.Step();
+            var copy = sim.Clone();
+            copy.Gates[0].Output = false;
+            copy.Step();
+            Check(sim.Active.Length == 1 && !sim.Gates[0].Output && sim.Gates[1].Output && !copy.Gates[0].Output,
+                "active gates: only the placed gate is simulated, in copies too");
+        }
+
         Console.WriteLine(failed == 0 ? "Tile tests pass." : $"{failed} tile check(s) failed.");
         return failed == 0 ? 0 : 1;
     }

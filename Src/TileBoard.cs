@@ -476,6 +476,7 @@ sealed class TileBoard
         for (int o = 0; o < c.OutputDrivers.Length; o++)
             c.OutputDrivers[o] = DriverFor(new PinRef(PinKind.LevelOut, o));
 
+        c.SetActive(Enumerable.Range(0, c.Gates.Length).Where(g => g < GatePos.Length && IsPlaced(g)));
         return _nets.Values.Count(n => n.Short);
     }
 
