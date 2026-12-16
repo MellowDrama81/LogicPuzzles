@@ -1,0 +1,174 @@
+namespace Gate.Sim;
+
+public enum NodeKind : byte { None, LevelInput, Gate }
+
+/// <summary>A signal source: either one of the level's input terminals or a gate's output.</summary>
+public readonly record struct Node(NodeKind Kind, int Index)
+{
+    public static readonly Node None = default;
+    public bool IsNone => Kind == NodeKind.None;
+    public static Node Gate(int i) => new(NodeKind.Gate, i);
+    public static Node Input(int i) => new(NodeKind.LevelInput, i);
+}
+
+/// <summary>
+/// One cell of the board. Six inputs: A, B select which of W, X, Y, Z is passed to the output:
+/// A=0 B=0 -> W,  A=0 B=1 -> X,  A=1 B=0 -> Y,  A=1 B=1 -> Z.
+/// An unwired input uses its fixed value (toggled by the player).
+/// </summary>
+public sealed class GateCell
+{
+    public const int A = 0, B = 1, W = 2, X = 3, Y = 4, Z = 5, PinCount = 6;
+
+    public readonly Node[] Drivers = new Node[PinCount];
+    public readonly bool[] Fixed = new bool[PinCount];
+    public bool Output;
+    /// <summary>Which of W..Z (0..3) was selected on the last step.</summary>
+    public int Selected;
+}
+
+/// <summary>
+/// The board. Simulation is synchronous: every step, all gates compute their next output from the
+/// current values, then all outputs update at once (one unit of delay per gate). Feedback loops
+/// are allowed, which makes latches and flip-flops possible.
+/// </summary>
+public sealed class Circuit
+{
+    public readonly int Cols, Rows;
+    public readonly GateCell[] Gates;
+    public readonly bool[] Inputs;
+    public readonly Node[] OutputDrivers;
+    readonly bool[] _next;
+
+    public Circuit(int cols, int rows, int inputCount, int outputCount)
+    {
+        Cols = cols;
+        Rows = rows;
+        Gates = new GateCell[cols * rows];
+        for (int i = 0; i < Gates.Length; i++) Gates[i] = new GateCell();
+        Inputs = new bool[inputCount];
+        OutputDrivers = new Node[outputCount];
+        _next = new bool[Gates.Length];
+    }
+
+    public bool Value(Node n) => n.Kind switch
+    {
+        NodeKind.LevelInput => Inputs[n.Index],
+        NodeKind.Gate => Gates[n.Index].Output,
+        _ => false,
+    };
+
+    public bool PinValue(int gate, int pin)
+    {
+        var g = Gates[gate];
+        var d = g.Drivers[pin];
+        return d.IsNone ? g.Fixed[pin] : Value(d);
+    }
+
+    public bool OutputValue(int o) => Value(OutputDrivers[o]);
+
+    public static int SelectIndex(bool a, bool b) => (a ? 2 : 0) | (b ? 1 : 0);
+
+    /// <summary>Advances one tick. Returns true if any gate output changed.</summary>
+    public bool Step()
+    {
+        for (int i = 0; i < Gates.Length; i++)
+        {
+            int sel = SelectIndex(PinValue(i, GateCell.A), PinValue(i, GateCell.B));
+            Gates[i].Selected = sel;
+            _next[i] = PinValue(i, GateCell.W + sel);
+        }
+        bool changed = false;
+        for (int i = 0; i < Gates.Length; i++)
+        {
+            if (Gates[i].Output != _next[i]) changed = true;
+            Gates[i].Output = _next[i];
+        }
+        return changed;
+    }
+
+    /// <summary>Steps until nothing changes. Returns false if still changing after maxSteps (oscillation).</summary>
+    public bool Settle(int maxSteps)
+    {
+        for (int i = 0; i < maxSteps; i++)
+            if (!Step()) return true;
+        return false;
+    }
+
+    public void ResetState()
+    {
+        foreach (var g in Gates) g.Output = false;
+        for (int i = 0; i < Gates.Length; i++)
+            Gates[i].Selected = SelectIndex(PinValue(i, GateCell.A), PinValue(i, GateCell.B));
+    }
+
+    public Circuit Clone()
+    {
+        var c = new Circuit(Cols, Rows, Inputs.Length, OutputDrivers.Length);
+        for (int i = 0; i < Gates.Length; i++)
+        {
+            Array.Copy(Gates[i].Drivers, c.Gates[i].Drivers, GateCell.PinCount);
+            Array.Copy(Gates[i].Fixed, c.Gates[i].Fixed, GateCell.PinCount);
+            c.Gates[i].Output = Gates[i].Output;
+        }
+        Array.Copy(Inputs, c.Inputs, Inputs.Length);
+        Array.Copy(OutputDrivers, c.OutputDrivers, OutputDrivers.Length);
+        return c;
+    }
+
+    public bool HasFanout(Node n)
+    {
+        foreach (var g in Gates)
+            foreach (var d in g.Drivers)
+                if (d == n) return true;
+        foreach (var d in OutputDrivers)
+            if (d == n) return true;
+        return false;
+    }
+
+    public bool HasAnyInputWire(int gate)
+    {
+        foreach (var d in Gates[gate].Drivers)
+            if (!d.IsNone) return true;
+        return false;
+    }
+
+    /// <summary>A gate counts as used when its output goes somewhere.</summary>
+    public bool IsUsed(int gate) => HasFanout(Node.Gate(gate));
+
+    public int UsedCount()
+    {
+        int n = 0;
+        for (int i = 0; i < Gates.Length; i++)
+            if (IsUsed(i)) n++;
+        return n;
+    }
+
+    public void DisconnectAllFrom(Node n)
+    {
+        foreach (var g in Gates)
+            for (int p = 0; p < GateCell.PinCount; p++)
+                if (g.Drivers[p] == n) g.Drivers[p] = Node.None;
+        for (int o = 0; o < OutputDrivers.Length; o++)
+            if (OutputDrivers[o] == n) OutputDrivers[o] = Node.None;
+    }
+
+    public void ClearGate(int gate)
+    {
+        var g = Gates[gate];
+        Array.Clear(g.Drivers);
+        Array.Clear(g.Fixed);
+        DisconnectAllFrom(Node.Gate(gate));
+    }
+
+    public void ClearAll()
+    {
+        foreach (var g in Gates)
+        {
+            Array.Clear(g.Drivers);
+            Array.Clear(g.Fixed);
+            g.Output = false;
+        }
+        Array.Clear(OutputDrivers);
+    }
+}

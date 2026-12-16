@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>Gate</RootNamespace>
+    <AssemblyName>Gate</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Silk.NET.Vulkan" Version="2.22.0" />
+    <PackageReference Include="Silk.NET.Vulkan.Extensions.KHR" Version="2.22.0" />
+    <PackageReference Include="Silk.NET.Vulkan.Extensions.EXT" Version="2.22.0" />
+    <PackageReference Include="Silk.NET.Windowing" Version="2.22.0" />
+    <PackageReference Include="Silk.NET.Input" Version="2.22.0" />
+  </ItemGroup>
+
+  <!-- GLSL shaders are compiled to SPIR-V with glslc (Vulkan SDK) and embedded in the assembly. -->
+  <PropertyGroup>
+    <GlslcPath Condition="'$(GlslcPath)' == '' And '$(VULKAN_SDK)' != '' And Exists('$(VULKAN_SDK)\Bin\glslc.exe')">$(VULKAN_SDK)\Bin\glslc.exe</GlslcPath>
+    <GlslcPath Condition="'$(GlslcPath)' == ''">glslc</GlslcPath>
+    <ShaderOutDir>$(BaseIntermediateOutputPath)shaders\</ShaderOutDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Shader Include="Shaders\*.vert;Shaders\*.frag" />
+    <None Remove="Shaders\**" />
+  </ItemGroup>
+
+  <Target Name="CompileShaders" BeforeTargets="BeforeBuild" Inputs="@(Shader)" Outputs="@(Shader->'$(ShaderOutDir)%(Filename)%(Extension).spv')">
+    <MakeDir Directories="$(ShaderOutDir)" />
+    <Exec Command="&quot;$(GlslcPath)&quot; &quot;%(Shader.FullPath)&quot; -O -o &quot;$(ShaderOutDir)%(Shader.Filename)%(Shader.Extension).spv&quot;" />
+  </Target>
+
+  <Target Name="EmbedShaders" AfterTargets="CompileShaders" BeforeTargets="BeforeBuild">
+    <ItemGroup>
+      <EmbeddedResource Include="@(Shader->'$(ShaderOutDir)%(Filename)%(Extension).spv')" LogicalName="%(Filename)%(Extension).spv" />
+    </ItemGroup>
+  </Target>
+
+</Project>
