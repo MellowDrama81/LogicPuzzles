@@ -97,7 +97,7 @@ public static class Levels
         new Level
         {
             Id = "not", Name = "INVERTER",
-            Description = "A gate has selector pins A, B on the left, data pins W, X on top and Y, Z below, and its output on the right. A and B pick which data pin reaches the output:\nA=0 B=0 -> W (top left)\nA=0 B=1 -> X (top right)\nA=1 B=0 -> Y (bottom left)\nA=1 B=1 -> Z (bottom right)\n\nA hollow pin is unwired: click it to toggle between 0 (grey) and 1 (green). Drag from an output to an input to wire it.\n\nGoal: OUT is the opposite of IN.",
+            Description = "A gate has selector pins A, B on the left, data pins W, X on top and Y, Z below, and its output on the right. A and B pick which data pin reaches the output:\nA=0 B=0 -> W (top left)\nA=0 B=1 -> X (top right)\nA=1 B=0 -> Y (bottom left)\nA=1 B=1 -> Z (bottom right)\n\nDrag a gate from ADD GATE onto the grid. A hollow pin is unwired: click it to toggle between 0 (grey) and 1 (green). Drag across cells to paint wire between pins.\n\nGoal: OUT is the opposite of IN.",
             Inputs = ["IN"], Outputs = ["OUT"], Cols = 2, Rows = 1, Par = 1,
             Tests = Truth(1, i => [!i[0]]),
         },

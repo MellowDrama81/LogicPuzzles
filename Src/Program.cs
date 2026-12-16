@@ -122,6 +122,20 @@ static class SelfTest
             var c = new Circuit(level.Cols, level.Rows, level.Inputs.Length, level.Outputs.Length);
             var t = new TileBoard(level.Cols, level.Rows, gap, level.Inputs.Length, level.Outputs.Length);
             c.Gates[0].Fixed[GateCell.Z] = true; // AND
+            var origin = t.GridOrigin(0);
+            int nIn = level.Inputs.Length, nOut = level.Outputs.Length;
+            if (cross)
+            {
+                Check(!t.CanPlace(0, 0, origin.Y, nIn, nOut), "placement: gate can't touch the board edge");
+                Check(t.CanPlace(0, origin.X, origin.Y, nIn, nOut), "placement: free spot accepted");
+            }
+            t.Place(0, origin.X, origin.Y);
+            if (cross)
+            {
+                Check(!t.CanPlace(1, origin.X + 1, origin.Y + 1, nIn, nOut), "placement: gates can't overlap");
+                Check(!t.CanPlace(1, origin.X + 3, origin.Y, nIn, nOut), "placement: body can't cover another gate's pin cell");
+                Check(t.CanPlace(1, origin.X + 4, origin.Y, nIn, nOut), "placement: two pins may share a cell");
+            }
 
             var inA = t.PinCell(new PinRef(PinKind.LevelIn, 0));
             var inB = t.PinCell(new PinRef(PinKind.LevelIn, 1));
@@ -148,7 +162,10 @@ static class SelfTest
                 Check(shorts == 0, "crossing: no shorts");
                 Check(failures == 0, $"crossing: AND passes ({results.Length - failures}/{results.Length})");
                 var copy = new TileBoard(level.Cols, level.Rows, gap, level.Inputs.Length, level.Outputs.Length);
-                Check(copy.Load(t.Serialize()) && copy.Serialize() == t.Serialize(), "serialize round trip");
+                copy.LoadGates(t.SerializeGates(), nIn, nOut);
+                Check(copy.Load(t.Serialize()) && copy.Serialize() == t.Serialize()
+                      && copy.SerializeGates().SequenceEqual(t.SerializeGates()), "serialize round trip");
+                Check(!copy.CanPlace(1, origin.X + 2, origin.Y + 4, nIn, nOut), "placement: can't cover wire cells");
             }
             else
             {

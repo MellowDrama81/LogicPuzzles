@@ -55,7 +55,7 @@ static class Theme
 
 public sealed class Game
 {
-    const float TopH = 60, SideW = 400, BottomH = 32, TermW = 104;
+    const float TopH = 60, SideW = 400, BottomH = 32, TermW = 104, PaletteH = 58;
     static readonly int[] Speeds = { 4, 15, 60, 1000 };
     static readonly string[] PinNames = { "A", "B", "W", "X", "Y", "Z" };
     static readonly string[] PinWhere = { "left, upper", "left, lower", "top left", "top right", "bottom left", "bottom right" };
@@ -103,6 +103,12 @@ public sealed class Game
     bool _crossCandidate;   // the current cell was a straight wire across the stroke before it got here
     readonly HashSet<int> _stroke = new();   // cells this stroke made conductive
 
+    // gate placement: dragging a new gate out of the palette, or an existing gate around the board
+    RectF _palette;
+    bool _pressPalette, _gateDragging;
+    int _pressGate = -1, _dragGate = -1;      // gate under the press; gate being moved (-1 = a new one)
+    (int X, int Y) _grab;                      // grabbed cell relative to the gate body's top-left cell
+
     bool _showLevels;
     string _toast = "";
     double _toastT;
@@ -144,7 +150,7 @@ public sealed class Game
         if (_save.Circuits.TryGetValue(lv.Id, out var dto))
         {
             dto.ApplyTo(_c);
-            _tiles.Load(dto.Tiles);
+            LoadBoard(dto);
         }
         Recompile();
         _c.ResetState();
@@ -154,7 +160,7 @@ public sealed class Game
         _selectedRow = -1;
         _scroll = 0;
         _steps = 0;
-        _painting = _leftDown = _rightDown = false;
+        _painting = _leftDown = _rightDown = _gateDragging = false;
         _save.LastLevel = lv.Id;
         _save.Write();
     }
@@ -163,14 +169,23 @@ public sealed class Game
     {
         var dto = CircuitDto.From(_c);
         dto.Tiles = _tiles.Serialize();
+        dto.GatePos = _tiles.SerializeGates();
         return dto;
     }
 
     void Restore(CircuitDto dto)
     {
         dto.ApplyTo(_c);
-        _tiles.Load(dto.Tiles);
+        LoadBoard(dto);
         Recompile();
+    }
+
+    /// <summary>Gates first, then cells. Saves from before free placement get the old fixed gate layout.</summary>
+    void LoadBoard(CircuitDto dto)
+    {
+        if (dto.GatePos is null && dto.Tiles is not null) _tiles.PlaceDefaultGrid();
+        else _tiles.LoadGates(dto.GatePos, _c.Inputs.Length, _c.OutputDrivers.Length);
+        _tiles.Load(dto.Tiles);
     }
 
     void StoreCircuit() => _save.Circuits[Level.Id] = Snapshot();
@@ -272,10 +287,11 @@ public sealed class Game
         _board = new RectF(0, TopH, _W - SideW, _H - TopH - BottomH);
         _side = new RectF(_W - SideW, TopH, SideW, _H - TopH - BottomH);
         float availW = _board.W - 2 * (TermW + 20);
-        float availH = _board.H - 20;
+        float availH = _board.H - 20 - PaletteH;
         _t = Math.Clamp(MathF.Min(availW / _tiles.Width, availH / _tiles.Height), 8, 40);
         _gx = _board.X + (_board.W - _t * _tiles.Width) / 2;
-        _gy = _board.Y + (_board.H - _t * _tiles.Height) / 2;
+        _gy = _board.Y + PaletteH + (_board.H - PaletteH - _t * _tiles.Height) / 2;
+        _palette = new RectF(_board.X + 14, _board.Y + 10, 190, PaletteH - 16);
         _pr = Math.Clamp(_t * 0.24f, 3f, 7f);
         _termH = MathF.Min(34, MinTerminalSpacing() * _t - 4);
     }
@@ -353,7 +369,7 @@ public sealed class Game
     int GateAt(Vector2 m)
     {
         for (int g = 0; g < _c.Gates.Length; g++)
-            if (GateBody(g).Contains(m)) return g;
+            if (_tiles.IsPlaced(g) && GateBody(g).Contains(m)) return g;
         return -1;
     }
 
@@ -442,12 +458,15 @@ public sealed class Game
             _press = HitPin(_mouse);
             _pressTile = TileAt(_mouse);
             _pressPos = _mouse;
+            _pressPalette = _palette.Contains(_mouse);
+            _pressGate = _press.Kind == PinKind.None ? GateAt(_mouse) : -1;
             _leftDown = true;
-            _painting = false;
+            _painting = _gateDragging = false;
         }
         else if (button == MouseButton.Right)
         {
             if (_painting) { CancelPaint(); return; }
+            if (_gateDragging) { _gateDragging = _leftDown = false; return; }
             if (_showLevels) { _showLevels = false; return; }
             if (_leftDown) return;
             RightPress(_mouse);
@@ -473,9 +492,8 @@ public sealed class Game
         if (g >= 0)
         {
             PushUndo();
-            Array.Clear(_c.Gates[g].Fixed);
+            RemoveGate(g);
             Changed();
-            Toast("Gate's fixed values reset to 0", Theme.Dim2);
             return;
         }
         // start an erase stroke
@@ -497,7 +515,11 @@ public sealed class Game
     void OnMouseMove(Vector2 p)
     {
         _mouse = p;
-        if (_leftDown && !_painting && Vector2.Distance(_mouse, _pressPos) > 4) BeginPaint();
+        if (_leftDown && !_painting && !_gateDragging && Vector2.Distance(_mouse, _pressPos) > 4)
+        {
+            if (_pressPalette || _pressGate >= 0) BeginGateDrag();
+            else BeginPaint();
+        }
         if (_painting) PaintTo(TileAt(_mouse));
         if (_rightDown)
         {
@@ -603,6 +625,72 @@ public sealed class Game
         if (changed) Changed();
     }
 
+    // ------------------------------------------------------------------ gate placement
+
+    void BeginGateDrag()
+    {
+        if (_pressPalette)
+        {
+            if (_tiles.FreeSlot() < 0)
+            {
+                Toast($"All {_tiles.GateCapacity} gates are on the board", Theme.Warn);
+                _leftDown = false;
+                return;
+            }
+            _dragGate = -1;
+            _grab = (1, 1);
+        }
+        else
+        {
+            _dragGate = _pressGate;
+            var (bx, by) = _tiles.BodyOrigin(_pressGate);
+            _grab = (_pressTile.X - bx, _pressTile.Y - by);
+        }
+        _gateDragging = true;
+    }
+
+    /// <summary>Where the dragged gate's body would go, and whether it fits there.</summary>
+    ((int X, int Y) Pos, bool Ok) DropTarget()
+    {
+        var t = TileAt(_mouse);
+        var pos = (X: t.X - _grab.X, Y: t.Y - _grab.Y);
+        int g = _dragGate >= 0 ? _dragGate : _tiles.FreeSlot();
+        bool ok = g >= 0 && _tiles.CanPlace(g, pos.X, pos.Y, _c.Inputs.Length, _c.OutputDrivers.Length);
+        return (pos, ok);
+    }
+
+    void DropGate()
+    {
+        _gateDragging = false;
+        if (_dragGate >= 0 && _palette.Contains(_mouse))
+        {
+            // dropped back on the palette: remove it
+            PushUndo();
+            RemoveGate(_dragGate);
+            Changed();
+            return;
+        }
+        var (pos, ok) = DropTarget();
+        if (!ok)
+        {
+            if (_board.Contains(_mouse)) Toast("A gate needs empty cells, clear of other gates and pins", Theme.Warn);
+            return;
+        }
+        int g = _dragGate >= 0 ? _dragGate : _tiles.FreeSlot();
+        if (_dragGate >= 0 && _tiles.BodyOrigin(g) == pos) return;
+        PushUndo();
+        _tiles.Place(g, pos.X, pos.Y);
+        Changed();
+    }
+
+    /// <summary>Takes a gate off the board and forgets its fixed values, so its slot comes back fresh.</summary>
+    void RemoveGate(int g)
+    {
+        _tiles.Remove(g);
+        Array.Clear(_c.Gates[g].Fixed);
+        _c.Gates[g].Output = false;
+    }
+
     void CancelPaint()
     {
         if (_painting && _undo.Count > 0)
@@ -632,6 +720,11 @@ public sealed class Game
         if (_painting)
         {
             _painting = false;
+            return;
+        }
+        if (_gateDragging)
+        {
+            DropGate();
             return;
         }
 
@@ -691,7 +784,7 @@ public sealed class Game
             case Key.S when _paused: _c.Step(); _steps++; break;
             case Key.R: ResetSim(); break;
             case Key.Escape:
-                if (_painting) CancelPaint();
+                if (_painting) CancelPaint(); else if (_gateDragging) _gateDragging = _leftDown = false;
                 else _showLevels = !_showLevels;
                 break;
             case Key.L: _showLevels = !_showLevels; break;
@@ -760,14 +853,63 @@ public sealed class Game
         if (!_showLevels && _tiles.Paintable(hover.X, hover.Y) && HitPin(_mouse).Kind == PinKind.None)
             _b.RectOutline(_gx + hover.X * _t, _gy + hover.Y * _t, _t, _t, 1.5f, Theme.Accent.WithAlpha(0.6f));
 
-        for (int g = 0; g < _c.Gates.Length; g++) DrawGate(g);
-        for (int i = 0; i < lv.Inputs.Length; i++) DrawInputTerminal(i);
+        for (int g = 0; g < _c.Gates.Length; g++)
+            if (_tiles.IsPlaced(g)) DrawGate(g);        for (int i = 0; i < lv.Inputs.Length; i++) DrawInputTerminal(i);
         int match = MatchingRow();
         for (int o = 0; o < lv.Outputs.Length; o++) DrawOutputTerminal(o, match);
 
-        var hoverPin = _showLevels ? PinRef.None : HitPin(_mouse);
+        var hoverPin = _showLevels || _gateDragging ? PinRef.None : HitPin(_mouse);
         foreach (var p in AllPins())
             DrawPin(PinPos(p), PinValue(p), IsDriven(p), p == hoverPin);
+
+        DrawPalette();
+        if (_gateDragging) DrawGateGhost();
+    }
+
+    /// <summary>The gate source in the board's top-left corner: drag from it to add a gate.</summary>
+    void DrawPalette()
+    {
+        var r = _palette;
+        int free = _tiles.GateCapacity - _tiles.PlacedCount;
+        bool hover = r.Contains(_mouse) && !_showLevels && !_painting;
+        bool dropRemoves = _gateDragging && _dragGate >= 0 && hover;
+        _b.RoundRect(r.X, r.Y, r.W, r.H, 6, dropRemoves ? Theme.Fail.WithAlpha(0.25f) : hover ? Theme.ButtonHi : Theme.Panel);
+        _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 1.5f, dropRemoves ? Theme.Fail : Theme.PanelEdge);
+
+        // a little gate: square body with its seven pins
+        float s = r.H - 14, ix = r.X + 10, iy = r.Y + 7;
+        var col = free > 0 ? Theme.GateEdge : Theme.PanelEdge;
+        _b.RoundRect(ix, iy, s, s, 4, free > 0 ? Theme.GateBody : Theme.GateIdle);
+        _b.RoundRectOutline(ix, iy, s, s, 4, 1.5f, col);
+        float pr = 2.5f;
+        foreach (var (px, py) in new[] { (0f, 1 / 6f), (0f, 5 / 6f), (1 / 6f, 0f), (5 / 6f, 0f), (1 / 6f, 1f), (5 / 6f, 1f), (1f, 0.5f) })
+            _b.Circle(ix + px * s, iy + py * s, pr, Theme.PinOff);
+
+        float tx = ix + s + 12;
+        if (dropRemoves)
+        {
+            _b.Text("DROP TO REMOVE", tx, r.Y + r.H / 2 - 7, 2, Theme.Fail);
+            return;
+        }
+        _b.Text("ADD GATE", tx, r.Y + 7, 2, free > 0 ? Theme.Text : Theme.Dim);
+        _b.Text($"{free} OF {_tiles.GateCapacity} LEFT", tx, r.Y + r.H - 17, 2, free > 0 ? Theme.Dim2 : Theme.Warn);
+    }
+
+    /// <summary>Outline of where the dragged gate would land: accent if it fits, red if it doesn't.</summary>
+    void DrawGateGhost()
+    {
+        if (_palette.Contains(_mouse)) return;
+        var (pos, ok) = DropTarget();
+        float x = _gx + pos.X * _t, y = _gy + pos.Y * _t, s = TileBoard.Body * _t;
+        var col = ok ? Theme.Accent : Theme.Fail;
+        _b.RoundRect(x, y, s, s, _t * 0.35f, col.WithAlpha(0.18f));
+        _b.RoundRectOutline(x, y, s, s, _t * 0.35f, 2, col);
+        if (_dragGate >= 0)
+        {
+            // dim the gate where it is now
+            var r = GateBody(_dragGate);
+            _b.Rect(r.X, r.Y, r.W, r.H, Theme.Board.WithAlpha(0.6f));
+        }
     }
 
     Color4 NetColor(TileBoard.NetInfo? n) =>
@@ -1090,7 +1232,15 @@ public sealed class Game
     {
         if (_showLevels) return "Pick a level. Esc closes this menu.";
         if (_painting) return "Painting. Straight across a wire makes a crossing; turning or stopping on it joins it. Esc cancels.";
-        if (_rightDown) return "Erasing wire tiles.";
+        if (_rightDown) return "Erasing cells.";
+        if (_gateDragging)
+            return _dragGate >= 0
+                ? "Moving a gate. Drop it on an empty spot, or on ADD GATE to remove it. Esc cancels."
+                : "Drop the gate on an empty spot. Its body and pins need room. Esc cancels.";
+        if (_palette.Contains(_mouse))
+            return _tiles.FreeSlot() >= 0
+                ? "Drag a gate onto the grid. Right-click a gate to remove it."
+                : $"All {_tiles.GateCapacity} gates are on the board. Remove one to place it elsewhere.";
 
         var p = HitPin(_mouse);
         switch (p.Kind)
@@ -1112,7 +1262,7 @@ public sealed class Game
         {
             bool a = _c.PinValue(g, GateCell.A), b = _c.PinValue(g, GateCell.B);
             int sel = Circuit.SelectIndex(a, b);
-            return $"{FuncName(g)}: A={(a ? 1 : 0)} B={(b ? 1 : 0)} selects {PinNames[2 + sel]}, output {(_c.Gates[g].Output ? 1 : 0)}. Right-click resets its fixed values.";
+            return $"{FuncName(g)}: A={(a ? 1 : 0)} B={(b ? 1 : 0)} selects {PinNames[2 + sel]}, output {(_c.Gates[g].Output ? 1 : 0)}. Drag to move it, right-click to remove it.";
         }
 
         var t = TileAt(_mouse);

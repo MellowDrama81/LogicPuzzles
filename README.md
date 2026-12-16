@@ -29,7 +29,7 @@ Options:
 
 ## Cell wiring (prototype, `tile-wiring` branch)
 
-The board is a grid of cells. Each gate takes up 3×3 cells, with `Level.Gap` free cells between gates (default 4). Each free cell is either **empty** (non-conductive) or **conductive**. A conductive cell connects to every conductive neighbour above, below, left and right, and a pin connects to the cell beside it. So two parallel wires need an empty cell between them. `Src/TileBoard.cs` turns the cells into nets and writes them into the circuit's wiring, so the simulator is unchanged.
+The board is a grid of cells, and the board starts empty. Drag gates from **ADD GATE** (top left of the board) onto the grid: each gate takes up 3×3 cells, and a level allows up to `Cols × Rows` gates. A gate needs empty cells under its body, its pin cells must be on the board, and it can't cover another gate's body or pin cells. The board's size comes from `Cols`, `Rows` and `Level.Gap` (default 4). Each cell not under a gate is either **empty** (non-conductive) or **conductive**. A conductive cell connects to every conductive neighbour above, below, left and right, and a pin connects to the cell beside it. So two parallel wires need an empty cell between them. `Src/TileBoard.cs` turns the cells into nets and writes them into the circuit's wiring, so the simulator is unchanged.
 
 - **Crossings:** a third cell state, **crossing**, connects its left and right neighbours to each other and its top and bottom neighbours to each other, but keeps the two signals separate. Painting straight across a straight wire turns that cell into a crossing automatically. Clicking a conductive cell that has neighbours on both axes switches it between conductive and crossing.
 - **Short circuits:** a conductor with more than one driver (gate outputs or level inputs) is shown in red. Its inputs are left undriven, so the tests fail.
@@ -47,7 +47,9 @@ Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 | Erase | Right-click or right-drag over cells; right-click a pin to clear the cell beside it |
 | Toggle a fixed value | Click an unwired gate input |
 | Toggle a level input | Click its terminal |
-| Reset a gate's fixed values | Right-click the gate |
+| Add a gate | Drag it from ADD GATE onto the grid |
+| Move a gate | Drag its body (wires stay where they are) |
+| Remove a gate | Right-click it, or drag it back onto ADD GATE |
 | Run tests | `T` / Enter |
 | Undo | Ctrl+Z |
 | Pause / step | Space / `S` |

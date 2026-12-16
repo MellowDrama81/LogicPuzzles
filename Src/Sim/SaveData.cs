@@ -14,6 +14,8 @@ public sealed class CircuitDto
     public List<string?> Outputs { get; set; } = new();
     /// <summary>Tile wiring (one char per tile), when the board uses tile wiring. Drivers are then derived from it.</summary>
     public string? Tiles { get; set; }
+    /// <summary>Gate positions on the cell grid as [x0, y0, x1, y1, ...], -1 for gates not placed.</summary>
+    public List<int>? GatePos { get; set; }
 
     public static CircuitDto From(Circuit c)
     {

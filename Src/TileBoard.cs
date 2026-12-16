@@ -27,6 +27,13 @@ sealed class TileBoard
     public readonly int[] InRows, OutRows;
     readonly int[] _owner; // gate index occupying a cell, or -1
 
+    /// <summary>
+    /// Top-left cell of each gate's 3x3 body, or <see cref="Unplaced"/>. The circuit has a fixed number of gate
+    /// slots (the level's Cols x Rows); the player places as many of them as they like, wherever they fit.
+    /// </summary>
+    public readonly (int X, int Y)[] GatePos;
+    public static readonly (int X, int Y) Unplaced = (-1, -1);
+
     // Compile results, indexed by node = cell * 2 + (0 = main / horizontal half of a crossing, 1 = vertical half)
     int[] _root = [];
     readonly Dictionary<int, NetInfo> _nets = new();
@@ -62,10 +69,18 @@ sealed class TileBoard
         OutRows = TerminalRows(outputs, Height);
 
         _owner = new int[Width * Height];
+        GatePos = new (int X, int Y)[cols * rows];
+        Array.Fill(GatePos, Unplaced);
+        RebuildOwners();
+    }
+
+    void RebuildOwners()
+    {
         Array.Fill(_owner, -1);
-        for (int g = 0; g < cols * rows; g++)
+        for (int g = 0; g < GatePos.Length; g++)
         {
-            var (bx, by) = BodyOrigin(g);
+            if (!IsPlaced(g)) continue;
+            var (bx, by) = GatePos[g];
             for (int y = 0; y < Body; y++)
                 for (int x = 0; x < Body; x++)
                     _owner[Index(bx + x, by + y)] = g;
@@ -87,7 +102,67 @@ sealed class TileBoard
     public bool Paintable(int x, int y) => InBounds(x, y) && _owner[Index(x, y)] < 0;
     public bool Conductive(int x, int y) => InBounds(x, y) && Cell[Index(x, y)] != Empty;
 
-    public (int X, int Y) BodyOrigin(int g) => (MarginX + g % Cols * Pitch, MarginY + g / Cols * Pitch);
+    public (int X, int Y) BodyOrigin(int g) => GatePos[g];
+    public bool IsPlaced(int g) => GatePos[g].X >= 0;
+    public int GateCapacity => GatePos.Length;
+    public int PlacedCount => GatePos.Count(p => p.X >= 0);
+
+    /// <summary>First gate slot that isn't on the board, or -1 when all are placed.</summary>
+    public int FreeSlot() => Array.FindIndex(GatePos, p => p.X < 0);
+
+    /// <summary>Where gate g sat in the old fixed array layout (used for older saves and tests).</summary>
+    public (int X, int Y) GridOrigin(int g) => (MarginX + g % Cols * Pitch, MarginY + g / Cols * Pitch);
+
+    public void PlaceDefaultGrid()
+    {
+        for (int g = 0; g < GatePos.Length; g++) GatePos[g] = GridOrigin(g);
+        RebuildOwners();
+        for (int i = 0; i < Cell.Length; i++)
+            if (_owner[i] >= 0) Cell[i] = Empty;
+    }
+
+    /// <summary>
+    /// Whether gate g can have its body's top-left cell at (x,y): the body and its pin cells must be on the board,
+    /// the body may cover only empty cells that are not another gate's body or a pin cell of another gate or a
+    /// terminal, and its own pin cells must not be inside another gate's body.
+    /// </summary>
+    public bool CanPlace(int g, int x, int y, int inputs, int outputs)
+    {
+        if (x < 1 || y < 1 || x + Body > Width - 1 || y + Body > Height - 1) return false;
+
+        var blocked = new HashSet<int>();
+        foreach (var p in AllPins(inputs, outputs))
+        {
+            if (p.Kind is PinKind.GateIn or PinKind.GateOut && p.Index == g) continue;
+            var (px, py, _) = PinCell(p);
+            if (InBounds(px, py)) blocked.Add(Index(px, py));
+        }
+
+        for (int dy = 0; dy < Body; dy++)
+            for (int dx = 0; dx < Body; dx++)
+            {
+                int i = Index(x + dx, y + dy);
+                if (Cell[i] != Empty || blocked.Contains(i) || (_owner[i] >= 0 && _owner[i] != g)) return false;
+            }
+        foreach (var (dx, dy, _) in InPinCells.Append(OutPinCell))
+        {
+            int owner = _owner[Index(x + dx, y + dy)];
+            if (owner >= 0 && owner != g) return false;
+        }
+        return true;
+    }
+
+    public void Place(int g, int x, int y)
+    {
+        GatePos[g] = (x, y);
+        RebuildOwners();
+    }
+
+    public void Remove(int g)
+    {
+        GatePos[g] = Unplaced;
+        RebuildOwners();
+    }
 
     public static (int DX, int DY) Step(byte side) => side switch
     {
@@ -106,12 +181,14 @@ sealed class TileBoard
         {
             case PinKind.GateIn:
             {
+                if (!IsPlaced(p.Index)) return (-1, -1, 0);
                 var (bx, by) = BodyOrigin(p.Index);
                 var t = InPinCells[p.Pin];
                 return (bx + t.DX, by + t.DY, t.Side);
             }
             case PinKind.GateOut:
             {
+                if (!IsPlaced(p.Index)) return (-1, -1, 0);
                 var (bx, by) = BodyOrigin(p.Index);
                 return (bx + OutPinCell.DX, by + OutPinCell.DY, OutPinCell.Side);
             }
@@ -123,8 +200,9 @@ sealed class TileBoard
 
     public IEnumerable<PinRef> AllPins(int inputs, int outputs)
     {
-        for (int g = 0; g < Cols * Rows; g++)
+        for (int g = 0; g < GatePos.Length; g++)
         {
+            if (!IsPlaced(g)) continue;
             for (int p = 0; p < GateCell.PinCount; p++) yield return new PinRef(PinKind.GateIn, g, p);
             yield return new PinRef(PinKind.GateOut, g);
         }
@@ -152,7 +230,30 @@ sealed class TileBoard
         if (Paintable(x, y)) Cell[Index(x, y)] = state;
     }
 
-    public void Clear() => Array.Clear(Cell);
+    /// <summary>Clears every cell and takes every gate off the board.</summary>
+    public void Clear()
+    {
+        Array.Clear(Cell);
+        Array.Fill(GatePos, Unplaced);
+        RebuildOwners();
+    }
+
+    /// <summary>Gate positions as [x0, y0, x1, y1, ...], -1 for gates not on the board.</summary>
+    public List<int> SerializeGates() => GatePos.SelectMany(p => new[] { p.X, p.Y }).ToList();
+
+    /// <summary>Restores gate positions (call before loading cells); entries that don't fit stay off the board.</summary>
+    public void LoadGates(List<int>? data, int inputs, int outputs)
+    {
+        Array.Fill(GatePos, Unplaced);
+        Array.Clear(Cell);
+        RebuildOwners();
+        if (data is null) return;
+        for (int g = 0; g < GatePos.Length && 2 * g + 1 < data.Count; g++)
+        {
+            int x = data[2 * g], y = data[2 * g + 1];
+            if (x >= 0 && CanPlace(g, x, y, inputs, outputs)) Place(g, x, y);
+        }
+    }
 
     // ------------------------------------------------------------------ nets
 
@@ -251,9 +352,10 @@ sealed class TileBoard
         return sb.ToString();
     }
 
+    /// <summary>Loads cell states (gates must already be placed: cells under gate bodies stay empty).</summary>
     public bool Load(string? data)
     {
-        Clear();
+        Array.Clear(Cell);
         if (data is null || data.Length != Cell.Length) return false;
         for (int i = 0; i < data.Length; i++)
         {
