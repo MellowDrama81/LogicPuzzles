@@ -673,7 +673,7 @@ public sealed class Game
         var (pos, ok) = DropTarget();
         if (!ok)
         {
-            if (_board.Contains(_mouse)) Toast("A gate needs empty cells, clear of other gates and pins", Theme.Warn);
+            if (_board.Contains(_mouse)) Toast("A gate needs room for its body and pins, clear of other gates and terminals", Theme.Warn);
             return;
         }
         int g = _dragGate >= 0 ? _dragGate : _tiles.FreeSlot();
@@ -895,13 +895,13 @@ public sealed class Game
         _b.Text($"{free} OF {_tiles.GateCapacity} LEFT", tx, r.Y + r.H - 17, 2, free > 0 ? Theme.Dim2 : Theme.Warn);
     }
 
-    /// <summary>Outline of where the dragged gate would land: accent if it fits, red if it doesn't.</summary>
+    /// <summary>Outline of where the dragged gate would land: accent if it fits, amber if it will clear wires, red if it doesn't fit.</summary>
     void DrawGateGhost()
     {
         if (_palette.Contains(_mouse)) return;
         var (pos, ok) = DropTarget();
         float x = _gx + pos.X * _t, y = _gy + pos.Y * _t, s = TileBoard.Body * _t;
-        var col = ok ? Theme.Accent : Theme.Fail;
+        var col = !ok ? Theme.Fail : _tiles.WiresUnder(pos.X, pos.Y) > 0 ? Theme.Warn : Theme.Accent;
         _b.RoundRect(x, y, s, s, _t * 0.35f, col.WithAlpha(0.18f));
         _b.RoundRectOutline(x, y, s, s, _t * 0.35f, 2, col);
         if (_dragGate >= 0)
@@ -1235,8 +1235,8 @@ public sealed class Game
         if (_rightDown) return "Erasing cells.";
         if (_gateDragging)
             return _dragGate >= 0
-                ? "Moving a gate. Drop it on an empty spot, or on ADD GATE to remove it. Esc cancels."
-                : "Drop the gate on an empty spot. Its body and pins need room. Esc cancels.";
+                ? "Moving a gate. Wires under the drop spot are cleared (amber outline). Drop on ADD GATE to remove it. Esc cancels."
+                : "Drop the gate on the grid. Wires under it are cleared (amber outline). Esc cancels.";
         if (_palette.Contains(_mouse))
             return _tiles.FreeSlot() >= 0
                 ? "Drag a gate onto the grid. Right-click a gate to remove it."

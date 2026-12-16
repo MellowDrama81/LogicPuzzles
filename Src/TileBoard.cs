@@ -123,8 +123,9 @@ sealed class TileBoard
 
     /// <summary>
     /// Whether gate g can have its body's top-left cell at (x,y): the body and its pin cells must be on the board,
-    /// the body may cover only empty cells that are not another gate's body or a pin cell of another gate or a
-    /// terminal, and its own pin cells must not be inside another gate's body.
+    /// the body may not cover another gate's body or a pin cell of another gate or a terminal, and its own pin
+    /// cells must not be inside another gate's body. Wire cells under the body are fine: <see cref="Place"/>
+    /// clears them.
     /// </summary>
     public bool CanPlace(int g, int x, int y, int inputs, int outputs)
     {
@@ -142,7 +143,7 @@ sealed class TileBoard
             for (int dx = 0; dx < Body; dx++)
             {
                 int i = Index(x + dx, y + dy);
-                if (Cell[i] != Empty || blocked.Contains(i) || (_owner[i] >= 0 && _owner[i] != g)) return false;
+                if (blocked.Contains(i) || (_owner[i] >= 0 && _owner[i] != g)) return false;
             }
         foreach (var (dx, dy, _) in InPinCells.Append(OutPinCell))
         {
@@ -152,10 +153,24 @@ sealed class TileBoard
         return true;
     }
 
+    /// <summary>Puts gate g's body at (x,y), clearing any wire cells it lands on.</summary>
     public void Place(int g, int x, int y)
     {
         GatePos[g] = (x, y);
         RebuildOwners();
+        for (int dy = 0; dy < Body; dy++)
+            for (int dx = 0; dx < Body; dx++)
+                Cell[Index(x + dx, y + dy)] = Empty;
+    }
+
+    /// <summary>How many wire cells a gate body at (x,y) would clear.</summary>
+    public int WiresUnder(int x, int y)
+    {
+        int n = 0;
+        for (int dy = 0; dy < Body; dy++)
+            for (int dx = 0; dx < Body; dx++)
+                if (InBounds(x + dx, y + dy) && Cell[Index(x + dx, y + dy)] != Empty) n++;
+        return n;
     }
 
     public void Remove(int g)

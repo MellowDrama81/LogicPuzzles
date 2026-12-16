@@ -165,7 +165,10 @@ static class SelfTest
                 copy.LoadGates(t.SerializeGates(), nIn, nOut);
                 Check(copy.Load(t.Serialize()) && copy.Serialize() == t.Serialize()
                       && copy.SerializeGates().SequenceEqual(t.SerializeGates()), "serialize round trip");
-                Check(!copy.CanPlace(1, origin.X + 2, origin.Y + 4, nIn, nOut), "placement: can't cover wire cells");
+                int wires = copy.WiresUnder(origin.X + 2, origin.Y + 4);
+                Check(wires > 0 && copy.CanPlace(1, origin.X + 2, origin.Y + 4, nIn, nOut), $"placement: allowed over wires ({wires} under it)");
+                copy.Place(1, origin.X + 2, origin.Y + 4);
+                Check(copy.WiresUnder(origin.X + 2, origin.Y + 4) == 0, "placement: wires under the gate are cleared");
             }
             else
             {
