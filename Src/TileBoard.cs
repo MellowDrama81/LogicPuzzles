@@ -486,6 +486,49 @@ sealed class TileBoard
 
     // ------------------------------------------------------------------ save format
 
+    /// <summary>
+    /// The smallest world rectangle holding everything on the board: terminals with their boxes, gates with their
+    /// pin cells, and every non-empty cell, plus a one-cell margin. Saving just this keeps an infinite board's
+    /// save small however far the player has panned.
+    /// </summary>
+    public (int X, int Y, int W, int H) ContentBounds()
+    {
+        int x0 = int.MaxValue, y0 = int.MaxValue, x1 = int.MinValue, y1 = int.MinValue;
+        void Add(int ax0, int ay0, int ax1, int ay1) // array coordinates, inclusive
+        {
+            x0 = Math.Min(x0, ax0); y0 = Math.Min(y0, ay0);
+            x1 = Math.Max(x1, ax1); y1 = Math.Max(y1, ay1);
+        }
+
+        int termW = Infinite ? TermCells : 0;
+        foreach (int r in InRows) Add(_inX - OX - termW, r - 1, _inX - OX, r + 1);
+        foreach (int r in OutRows) Add(_outX - OX, r - 1, _outX - OX + termW, r + 1);
+        foreach (var (gx, gy) in GatePos)
+            if (gx >= 0) Add(gx - 1, gy - 1, gx + Body, gy + Body);
+        for (int y = 0; y < Height; y++)
+            for (int x = 0; x < Width; x++)
+                if (Cell[y * Width + x] != Empty) Add(x, y, x, y);
+
+        if (x0 == int.MaxValue) return (OX, OY, Width, Height);
+        x0 = Math.Max(0, x0 - 1); y0 = Math.Max(0, y0 - 1);
+        x1 = Math.Min(Width - 1, x1 + 1); y1 = Math.Min(Height - 1, y1 + 1);
+        return (x0 + OX, y0 + OY, x1 - x0 + 1, y1 - y0 + 1);
+    }
+
+    /// <summary>Cells of the world rectangle (x0,y0,w,h), in the format of <see cref="Serialize"/>.</summary>
+    public string SerializeRegion(int x0, int y0, int w, int h)
+    {
+        var sb = new StringBuilder(w * h);
+        for (int y = y0 - OY; y < y0 - OY + h; y++)
+            for (int x = x0 - OX; x < x0 - OX + w; x++)
+                sb.Append(!InBounds(x, y) ? '0' : Cell[Index(x, y)] switch { Wire => '1', Crossing => 'x', _ => '0' });
+        return sb.ToString();
+    }
+
+    /// <summary>Gate positions relative to a region whose top-left world cell is (x0,y0), as in <see cref="SerializeGates"/>.</summary>
+    public List<int> SerializeGatesRegion(int x0, int y0) =>
+        GatePos.SelectMany(p => p.X < 0 ? new[] { -1, -1 } : new[] { p.X + OX - x0, p.Y + OY - y0 }).ToList();
+
     /// <summary>One character per cell: '0' empty, '1' conductive, 'x' crossing.</summary>
     public string Serialize()
     {

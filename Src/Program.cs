@@ -220,6 +220,22 @@ static class SelfTest
             inf.LoadGates(saved.Gates, 1, 1);
             Check(inf.Load(saved.Cells) && inf.Serialize() == saved.Cells && inf.SerializeGates().SequenceEqual(saved.Gates),
                 "infinite: restoring saved bounds round-trips");
+
+            // a save trimmed to the content reloads to the same circuit at the same world positions
+            inf.EnsureCovers(inf.OX - 200, inf.OY - 100, inf.OX + inf.Width + 200, inf.OY + inf.Height + 100);
+            var (rx, ry, rw, rh) = inf.ContentBounds();
+            string region = inf.SerializeRegion(rx, ry, rw, rh);
+            var regionGates = inf.SerializeGatesRegion(rx, ry);
+            var copy = new TileBoard(16, 16, 4, 1, 1, 20, 12, infinite: true);
+            copy.SetBounds(rx, ry, rw, rh);
+            copy.LoadGates(regionGates, 1, 1);
+            bool loaded = copy.Load(region);
+            var cCopy = new Circuit(16, 16, 1, 1);
+            copy.Compile(cCopy);
+            var (cgx, cgy) = copy.BodyOrigin(0);
+            Check(rw * rh * 20 < inf.Width * inf.Height, $"infinite: trimmed save is {rw}x{rh} of a {inf.Width}x{inf.Height} board");
+            Check(loaded && (cgx + copy.OX, cgy + copy.OY) == gateWorld && cCopy.Gates[0].Drivers[GateCell.A] == Node.Input(0),
+                "infinite: trimmed save reloads with the same gate position and wiring");
         }
 
         Console.WriteLine(failed == 0 ? "Tile tests pass." : $"{failed} tile check(s) failed.");

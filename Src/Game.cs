@@ -174,9 +174,17 @@ public sealed class Game
     CircuitDto Snapshot()
     {
         var dto = CircuitDto.From(_c);
+        if (_tiles.Infinite)
+        {
+            // only the part of the board that has something on it; the rest grows back as the view needs it
+            var (x, y, w, h) = _tiles.ContentBounds();
+            dto.Tiles = _tiles.SerializeRegion(x, y, w, h);
+            dto.GatePos = _tiles.SerializeGatesRegion(x, y);
+            (dto.TilesX, dto.TilesY, dto.TilesW, dto.TilesH) = (x, y, w, h);
+            return dto;
+        }
         dto.Tiles = _tiles.Serialize();
         dto.GatePos = _tiles.SerializeGates();
-        (dto.TilesX, dto.TilesY, dto.TilesW, dto.TilesH) = (_tiles.OX, _tiles.OY, _tiles.Width, _tiles.Height);
         return dto;
     }
 
