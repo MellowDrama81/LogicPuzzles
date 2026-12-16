@@ -173,6 +173,18 @@ public sealed class Game
     // ================================================================== level & state
 
     void LoadLevel(int index) => Open(sandbox: false, index);
+
+    /// <summary>The last puzzle the player may open: puzzles unlock in order, each once every one before it is solved.</summary>
+    int LastUnlocked
+    {
+        get
+        {
+            int first = _levels.FindIndex(l => !_save.Best.ContainsKey(l.Id));
+            return first < 0 ? _levels.Count - 1 : first;
+        }
+    }
+
+    bool IsUnlocked(int index) => index >= 0 && index <= LastUnlocked;
     void OpenSandbox() => Open(sandbox: true, _li);
 
     void ShowMenu()
@@ -191,7 +203,7 @@ public sealed class Game
     {
         if (_c is not null) StoreCircuit();
         _inSandbox = sandbox;
-        _li = Math.Clamp(index, 0, _levels.Count - 1);
+        _li = Math.Clamp(index, 0, LastUnlocked);
         _onMenu = false;
         _showLevels = _showBlueprints = false;
         var lv = Level;
@@ -1147,7 +1159,7 @@ public sealed class Game
             case Key.L when !_inSandbox: _showLevels = !_showLevels; break;
             case Key.M: ShowMenu(); break;
             case Key.N:
-            case Key.PageDown: if (!_inSandbox) LoadLevel(_li + 1); break;
+            case Key.PageDown: if (!_inSandbox && IsUnlocked(_li + 1)) LoadLevel(_li + 1); break;
             case Key.P:
             case Key.PageUp: if (!_inSandbox) LoadLevel(_li - 1); break;
             case Key.Number1: _speed = 0; break;
@@ -1496,7 +1508,7 @@ public sealed class Game
         {
             items.Add(("LEVELS", () => _showLevels = true, true));
             items.Add(("<", () => LoadLevel(_li - 1), _li > 0));
-            items.Add((">", () => LoadLevel(_li + 1), _li < _levels.Count - 1));
+            items.Add((">", () => LoadLevel(_li + 1), _li < _levels.Count - 1 && IsUnlocked(_li + 1)));
         }
         items.AddRange(new List<(string Label, Action Action, bool Enabled)>
         {
@@ -1778,6 +1790,16 @@ public sealed class Game
         {
             var lv = _levels[i];
             var r = new RectF(px + 24 + i % cols * (bw + gap), py + 70 + i / cols * (bh + gap), bw, bh);
+            if (!IsUnlocked(i))
+            {
+                // locked: dimmed, with a padlock, and not clickable
+                _b.RoundRect(r.X, r.Y, r.W, r.H, 8, Theme.Button.WithAlpha(0.45f));
+                _b.Text($"{i + 1}. {lv.Name}", r.X + 14, r.Y + 14, 2, Theme.Dim);
+                _b.Text($"SOLVE {LastUnlocked + 1} FIRST", r.X + 14, r.Y + 40, 2, Theme.Dim.WithAlpha(0.7f));
+                DrawPadlock(r.Right - 26, r.Y + 14, Theme.Dim);
+                _buttons.Add((r, () => { }));   // swallow the click so the menu stays open
+                continue;
+            }
             bool hover = r.Contains(_mouse);
             _b.RoundRect(r.X, r.Y, r.W, r.H, 8, hover ? Theme.ButtonHi : Theme.Button);
             if (i == _li) _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 8, 2, Theme.Accent);
@@ -1798,6 +1820,12 @@ public sealed class Game
             int index = i;
             _buttons.Add((r, () => { _showLevels = false; LoadLevel(index); }));
         }
+    }
+
+    void DrawPadlock(float x, float y, Color4 color)
+    {
+        _b.RoundRectOutline(x + 3, y, 10, 12, 5, 2, color);   // shackle
+        _b.RoundRect(x, y + 7, 16, 12, 2, color);             // body
     }
 
     // ================================================================== selection, clipboard, blueprints
@@ -2105,7 +2133,7 @@ public sealed class Game
         MenuChoice(new RectF(x, y, bw, bh), solved == 0 && _save.LastLevel is null ? "PLAY PUZZLES" : "CONTINUE PUZZLES",
             $"{_li + 1}. {lv.Name}  -  {solved}/{_levels.Count} SOLVED", () => LoadLevel(_li), primary: true);
         y += bh + 14;
-        MenuChoice(new RectF(x, y, bw, bh), "SELECT LEVEL", $"{_levels.Count} PUZZLES, EASY TO HARD",
+        MenuChoice(new RectF(x, y, bw, bh), "SELECT LEVEL", $"{LastUnlocked + 1} OF {_levels.Count} PUZZLES UNLOCKED",
             () => { LoadLevel(_li); _showLevels = true; });
         y += bh + 14;
         MenuChoice(new RectF(x, y, bw, bh), "SANDBOX", "AN ENDLESS BOARD WITH NO GOALS", OpenSandbox);

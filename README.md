@@ -66,7 +66,7 @@ Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 | Reset gate states | `R` |
 | Sim speed | `1`-`4` |
 | Main menu | Opens on start; `M` or the MENU button returns to it (Esc in the sandbox). Enter continues puzzles, `L` level select, `S` sandbox |
-| Levels menu (puzzles) | Esc / `L`; `N` / `P` for next/previous level |
+| Levels menu (puzzles) | Esc / `L`; `N` / `P` for next/previous level. Puzzles unlock in order: one opens once every puzzle before it is solved, and locked ones show a padlock |
 | Pan / zoom (sandbox) | Middle-drag or arrow keys / mouse wheel; Home recentres |
 
 Clicking a row of the truth table loads its inputs, so you can watch the circuit handle that case.
