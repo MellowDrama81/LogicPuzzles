@@ -70,14 +70,17 @@ public sealed class Game
     readonly IWindow _win;
     readonly VulkanRenderer _gfx;
     readonly Batch2D _b = new();
-    readonly List<Level> _levels = Levels.All();
+    readonly List<Level> _levels = Levels.All();          // the puzzles
+    readonly Level _sandbox = Levels.Sandbox();
     readonly SaveData _save = SaveData.Load();
     readonly Stack<CircuitDto> _undo = new();
     readonly List<(RectF R, Action A)> _buttons = new();
     readonly List<(int Row, RectF R)> _rowRects = new();
     IKeyboard? _keyboard;
 
-    int _li;
+    int _li;                // current (or last) puzzle
+    bool _inSandbox;        // playing the sandbox rather than a puzzle
+    bool _onMenu = true;    // the main menu screen is showing
     Circuit _c = null!;
     RowResult[] _results = [];
     bool _solvedNow;
@@ -139,7 +142,7 @@ public sealed class Game
     double _toastT;
     Color4 _toastColor = Theme.Text;
 
-    Level Level => _levels[_li];
+    Level Level => _inSandbox ? _sandbox : _levels[_li];
 
     public Game(IWindow win, IInputContext input, VulkanRenderer gfx)
     {
@@ -160,16 +163,37 @@ public sealed class Game
             kb.KeyChar += OnKeyChar;
         }
 
+        // load the last puzzle (or the first unsolved one) behind the menu, so Continue picks up there
         int start = _levels.FindIndex(l => l.Id == _save.LastLevel);
-        LoadLevel(start < 0 ? 0 : start);
+        if (start < 0) start = Math.Max(0, _levels.FindIndex(l => !_save.Best.ContainsKey(l.Id)));
+        LoadLevel(start);
+        _onMenu = true;
     }
 
     // ================================================================== level & state
 
-    void LoadLevel(int index)
+    void LoadLevel(int index) => Open(sandbox: false, index);
+    void OpenSandbox() => Open(sandbox: true, _li);
+
+    void ShowMenu()
+    {
+        StoreCircuit();
+        _save.Write();
+        _onMenu = true;
+        _showLevels = _showBlueprints = false;
+        _naming = null;
+        _pasting = null;
+        _hasSel = false;
+    }
+
+    /// <summary>Opens a puzzle (by index) or the sandbox, saving the circuit being left.</summary>
+    void Open(bool sandbox, int index)
     {
         if (_c is not null) StoreCircuit();
+        _inSandbox = sandbox;
         _li = Math.Clamp(index, 0, _levels.Count - 1);
+        _onMenu = false;
+        _showLevels = _showBlueprints = false;
         var lv = Level;
         _c = new Circuit(lv.Cols, lv.Rows, lv.Inputs.Length, lv.Outputs.Length);
         _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height, lv.Infinite, lv.FreeTerminals);
@@ -191,7 +215,7 @@ public sealed class Game
         _hasSel = _selecting = false;
         _pasting = null;
         RecenterCamera();
-        _save.LastLevel = lv.Id;
+        if (!sandbox) _save.LastLevel = lv.Id;
         _save.Write();
     }
 
@@ -351,6 +375,7 @@ public sealed class Game
     public void Update(double dt)
     {
         if (_toastT > 0) _toastT -= dt;
+        if (_onMenu) return;
         if (_tiles.Infinite) UpdateCamera(dt);
         if (_paused) return;
         _simAcc += dt * Speeds[_speed];
@@ -604,7 +629,7 @@ public sealed class Game
         {
             foreach (var (r, action) in _buttons)
                 if (r.Contains(_mouse)) { action(); return; }
-            if (_naming is not null) return;
+            if (_onMenu || _naming is not null) return;
             if (_showLevels || _showBlueprints) { _showLevels = _showBlueprints = false; return; }
 
             if (_side.Contains(_mouse))
@@ -639,6 +664,7 @@ public sealed class Game
             _leftDown = true;
             _painting = _gateDragging = _termDragging = false;
         }
+        else if (_onMenu) return;
         else if (button == MouseButton.Middle)
         {
             if (_tiles.Infinite && _board.Contains(_mouse) && !Overlay)
@@ -1056,6 +1082,7 @@ public sealed class Game
 
     void OnScroll(float dy)
     {
+        if (_onMenu) return;
         if (_showBlueprints) { _bpScroll = MathF.Max(0, _bpScroll - dy * 40); return; }
         if (_side.Contains(_mouse)) _scroll -= dy * 3;
         else if (_tiles.Infinite && _board.Contains(_mouse) && !Overlay) ZoomAt(_mouse, MathF.Pow(1.15f, dy));
@@ -1070,6 +1097,16 @@ public sealed class Game
     void OnKeyDown(IKeyboard kb, Key key, int scancode)
     {
         bool ctrl = kb.IsKeyPressed(Key.ControlLeft) || kb.IsKeyPressed(Key.ControlRight);
+        if (_onMenu)
+        {
+            switch (key)
+            {
+                case Key.Enter or Key.KeypadEnter or Key.Space or Key.P: LoadLevel(_li); break;
+                case Key.L: LoadLevel(_li); _showLevels = true; break;
+                case Key.S: OpenSandbox(); break;
+            }
+            return;
+        }
         if (_naming is not null)
         {
             // the name prompt takes the keyboard; letters arrive through OnKeyChar
@@ -1104,13 +1141,15 @@ public sealed class Game
                 else if (_showBlueprints) _showBlueprints = false;
                 else if (_pasting is not null) _pasting = null;
                 else if (_hasSel) _hasSel = _selecting = false;
-                else _showLevels = !_showLevels;
+                else if (_showLevels || !_inSandbox) _showLevels = !_showLevels;
+                else ShowMenu();
                 break;
-            case Key.L: _showLevels = !_showLevels; break;
+            case Key.L when !_inSandbox: _showLevels = !_showLevels; break;
+            case Key.M: ShowMenu(); break;
             case Key.N:
-            case Key.PageDown: LoadLevel(_li + 1); break;
+            case Key.PageDown: if (!_inSandbox) LoadLevel(_li + 1); break;
             case Key.P:
-            case Key.PageUp: LoadLevel(_li - 1); break;
+            case Key.PageUp: if (!_inSandbox) LoadLevel(_li - 1); break;
             case Key.Number1: _speed = 0; break;
             case Key.Number2: _speed = 1; break;
             case Key.Number3: _speed = 2; break;
@@ -1130,6 +1169,14 @@ public sealed class Game
         _b.Clear();
         _buttons.Clear();
         _rowRects.Clear();
+        if (_onMenu)
+        {
+            DrawMainMenu();
+            DrawToast();
+            var mbg = Theme.Bg;
+            _gfx.Draw(_b.Vertices, _b.Count, mbg.R, mbg.G, mbg.B, _W, _H);
+            return;
+        }
         Layout();
 
         DrawBoard();
@@ -1437,25 +1484,29 @@ public sealed class Game
         _b.Text("GATE", 20, (TopH - 28) / 2, 4, Theme.Accent);
 
         var lv = Level;
-        string title = $"{_li + 1}/{_levels.Count}  {lv.Name}";
+        string title = _inSandbox ? lv.Name : $"{_li + 1}/{_levels.Count}  {lv.Name}";
         _b.Text(title, 150, (TopH - 21) / 2, 3, Theme.Text);
         float tx = 150 + Batch2D.TextWidth(title, 3) + 16;
         if (_save.Best.TryGetValue(lv.Id, out int best))
             _b.Text($"SOLVED ({best})", tx, (TopH - 14) / 2, 2, Theme.Pass);
 
         // right-aligned buttons, laid out right to left
-        var items = new List<(string Label, Action Action, bool Enabled)>
+        var items = new List<(string Label, Action Action, bool Enabled)> { ("MENU", ShowMenu, true) };
+        if (!_inSandbox)
         {
-            ("LEVELS", () => _showLevels = true, true),
-            ("<", () => LoadLevel(_li - 1), _li > 0),
-            (">", () => LoadLevel(_li + 1), _li < _levels.Count - 1),
+            items.Add(("LEVELS", () => _showLevels = true, true));
+            items.Add(("<", () => LoadLevel(_li - 1), _li > 0));
+            items.Add((">", () => LoadLevel(_li + 1), _li < _levels.Count - 1));
+        }
+        items.AddRange(new List<(string Label, Action Action, bool Enabled)>
+        {
             ("UNDO", Undo, _undo.Count > 0),
             ("CLEAR", ClearBoard, true),
             ("RESET", ResetSim, true),
             (_paused ? "PLAY" : "PAUSE", () => _paused = !_paused, true),
             ("STEP", () => { _c.Step(); _steps++; }, _paused),
             ($"SPEED {Speeds[_speed]}/S", () => _speed = (_speed + 1) % Speeds.Length, true),
-        };
+        });
         float x = _W - 16;
         for (int i = items.Count - 1; i >= 0; i--)
         {
@@ -1528,7 +1579,7 @@ public sealed class Game
             _b.Text($"{pass} PASS, {fail} FAIL", x, y, 2, Theme.Fail);
         y += 26;
 
-        if (_solvedNow && _li < _levels.Count - 1)
+        if (_solvedNow && !_inSandbox && _li < _levels.Count - 1)
         {
             Button(new RectF(x, y, w, 36), "NEXT LEVEL  >", () => LoadLevel(_li + 1), primary: true);
             y += 46;
@@ -1704,7 +1755,7 @@ public sealed class Game
             return "Empty cell. Click or drag to make cells conductive.";
         }
         return _tiles.Infinite
-            ? "Drag to paint, right-drag to erase. Shift+drag selects, B blueprints. Middle-drag or arrows pan, wheel zooms."
+            ? "Drag to paint, right-drag to erase. Shift+drag selects, B blueprints. Middle-drag or arrows pan, wheel zooms. Esc menu."
             : "Drag to paint, right-drag to erase. Shift+drag selects (copy, paste, blueprints), B blueprints. T test, Ctrl+Z undo.";
     }
 
@@ -2016,6 +2067,68 @@ public sealed class Game
             _b.Rect(field.X + 12 + Batch2D.TextWidth(text, 2) + (text.Length == 0 ? 0 : 2), field.Y + 10, 2, 20, Theme.Accent);
         _b.Text("ENTER SAVES, ESC CANCELS", px + 24, py + 130, 1.5f, Theme.Dim2);
         Button(new RectF(px + pw - 24 - 90, py + 124, 90, 30), "SAVE", FinishSaving, primary: true);
+    }
+
+    // ================================================================== main menu
+
+    void DrawMainMenu()
+    {
+        _b.Rect(0, 0, _W, _H, Theme.Bg);
+        float cx = _W / 2;
+
+        // a faint grid with a few lit wires behind the title, like a board
+        const float cell = 28;
+        for (float gy0 = 0; gy0 < _H; gy0 += cell)
+            for (float gx0 = (_W / 2) % cell - cell; gx0 < _W; gx0 += cell)
+                _b.Rect(gx0 + 2, gy0 + 2, cell - 4, cell - 4, Theme.Slot.WithAlpha(0.35f));
+
+        // title, with a gate beside it
+        float titleY = MathF.Max(40, _H * 0.16f);
+        const float ts = 12;
+        float tw = Batch2D.TextWidth("GATE", ts);
+        float gs = 84, gx = cx - (tw + gs + 40) / 2, gy = titleY - 2;
+        _b.RoundRect(gx, gy, gs, gs, 14, Theme.GateBody);
+        _b.RoundRectOutline(gx, gy, gs, gs, 14, 3, Theme.GateEdge);
+        foreach (var (px, py) in new[] { (0f, 1 / 6f), (0f, 5 / 6f), (1 / 6f, 0f), (5 / 6f, 0f), (1 / 6f, 1f), (5 / 6f, 1f) })
+            _b.Circle(gx + px * gs, gy + py * gs, 6, Theme.PinOff);
+        _b.Circle(gx + gs, gy + gs / 2, 6, Theme.On);
+        Span<Vector2> path = stackalloc Vector2[3] { new(gx + gs / 6, gy + 12), new(gx + gs / 6, gy + gs / 2), new(gx + gs - 10, gy + gs / 2) };
+        _b.Polyline(path, 4, Theme.On);
+        _b.Rect(gx + gs + 6, gy + gs / 2 - 4, 34, 8, Theme.On);
+        _b.Text("GATE", gx + gs + 40, titleY, ts, Theme.Accent);
+        _b.TextCentered("A LOGIC PUZZLE", cx, titleY + gs + 30, 2.5f, Theme.Dim2);
+
+        // choices
+        int solved = _levels.Count(l => _save.Best.ContainsKey(l.Id));
+        var lv = _levels[_li];
+        float bw = 420, bh = 64, y = titleY + gs + 80, x = cx - bw / 2;
+        MenuChoice(new RectF(x, y, bw, bh), solved == 0 && _save.LastLevel is null ? "PLAY PUZZLES" : "CONTINUE PUZZLES",
+            $"{_li + 1}. {lv.Name}  -  {solved}/{_levels.Count} SOLVED", () => LoadLevel(_li), primary: true);
+        y += bh + 14;
+        MenuChoice(new RectF(x, y, bw, bh), "SELECT LEVEL", $"{_levels.Count} PUZZLES, EASY TO HARD",
+            () => { LoadLevel(_li); _showLevels = true; });
+        y += bh + 14;
+        MenuChoice(new RectF(x, y, bw, bh), "SANDBOX", "AN ENDLESS BOARD WITH NO GOALS", OpenSandbox);
+        y += bh + 14;
+        MenuChoice(new RectF(x, y, bw, bh), "QUIT", "", () => _win.Close());
+
+        _b.TextCentered("ENTER CONTINUE   L LEVELS   S SANDBOX", cx, _H - 30, 2, Theme.Dim);
+    }
+
+    void MenuChoice(RectF r, string label, string detail, Action action, bool primary = false)
+    {
+        bool hover = r.Contains(_mouse);
+        var bg = primary ? (hover ? Theme.AccentHi : Theme.Accent) : hover ? Theme.ButtonHi : Theme.Panel;
+        _b.RoundRect(r.X, r.Y, r.W, r.H, 10, bg);
+        if (!primary) _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 10, 1.5f, hover ? Theme.Accent : Theme.PanelEdge);
+        var fg = primary ? Theme.Bg : Theme.Text;
+        if (detail.Length == 0) _b.TextCentered(label, r.Center.X, r.Center.Y, 3, fg);
+        else
+        {
+            _b.TextCentered(label, r.Center.X, r.Y + 22, 3, fg);
+            _b.TextCentered(detail, r.Center.X, r.Y + 47, 1.5f, primary ? Theme.Bg.WithAlpha(0.75f) : Theme.Dim2);
+        }
+        _buttons.Add((r, action));
     }
 
     void DrawToast()

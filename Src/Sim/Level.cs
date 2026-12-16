@@ -229,11 +229,13 @@ public static class Levels
             Inputs = ["CLK"], Outputs = ["Q1", "Q0"], Cols = 4, Rows = 3, Par = 4, Width = 26, Height = 18, Sequential = true,
             Tests = Sequence("0>00", "1>01", "0>01", "1>10", "0>10", "1>11", "0>11", "1>00", "0>00", "1>01"),
         },
-        new Level
-        {
-            Id = "sandbox", Name = "SANDBOX",
-            Description = "No goals, no tests. An endless board to build whatever you like: oscillators, counters, adders...\n\nPan with the middle mouse button or the arrow keys, zoom with the mouse wheel, Home to recenter.",
-            Inputs = ["I0", "I1", "I2", "I3"], Outputs = ["O0", "O1", "O2", "O3"], Cols = 8, Rows = 8, Par = 0, Width = 40, Height = 28, Infinite = true, UnlimitedGates = true, FreeTerminals = true,
-        },
+    };
+
+    /// <summary>The sandbox: its own mode, not one of the puzzles. An endless board with no goals or tests.</summary>
+    public static Level Sandbox() => new Level
+    {
+        Id = "sandbox", Name = "SANDBOX",
+        Description = "No goals, no tests. An endless board to build whatever you like: oscillators, counters, adders...\n\nPan with the middle mouse button or the arrow keys, zoom with the mouse wheel, Home to recenter.",
+        Inputs = ["I0", "I1", "I2", "I3"], Outputs = ["O0", "O1", "O2", "O3"], Cols = 8, Rows = 8, Par = 0, Width = 40, Height = 28, Infinite = true, UnlimitedGates = true, FreeTerminals = true,
     };
 }
