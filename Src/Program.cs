@@ -191,6 +191,37 @@ static class SelfTest
         }
         Check(true, "every level's board fits its terminals and par gates");
 
+        // infinite board: growing left/up/right/down keeps every cell, gate and pin at the same world position
+        {
+            var inf = new TileBoard(16, 16, 4, 1, 1, 20, 12, infinite: true);
+            var cInf = new Circuit(16, 16, 1, 1);
+            var pin = inf.PinCell(new PinRef(PinKind.LevelIn, 0));
+            Check(!inf.Paintable(pin.X - 1, pin.Y), "infinite: terminal box cells are blocked");
+            Check(inf.Paintable(pin.X, pin.Y), "infinite: terminal pin cell is paintable");
+            int gx = pin.X + 3, gy = pin.Y;                  // gate whose A pin cell is two cells right of the input
+            inf.Place(0, gx, gy);
+            Paint(inf, (pin.X, pin.Y), (gx - 1, gy));         // wire: input -> gate pin A
+            int ox = inf.OX, oy = inf.OY;
+            (int, int) World(int x, int y) => (x + inf.OX, y + inf.OY);
+            var gateWorld = World(gx, gy);
+            var pinWorld = World(pin.X, pin.Y);
+            bool grew = inf.EnsureCovers(ox - 30, oy - 20, ox + inf.Width + 25, oy + inf.Height + 15);
+            var (ngx, ngy) = inf.BodyOrigin(0);
+            var npin = inf.PinCell(new PinRef(PinKind.LevelIn, 0));
+            Check(grew && inf.OX == ox - 30 && inf.OY == oy - 20, $"infinite: grew to origin ({inf.OX},{inf.OY}), {inf.Width}x{inf.Height}");
+            Check(World(ngx, ngy) == gateWorld && World(npin.X, npin.Y) == pinWorld, "infinite: gate and terminal keep their world position");
+            inf.Compile(cInf);
+            Check(cInf.Gates[0].Drivers[GateCell.A] == Node.Input(0), "infinite: wiring still connects after growing");
+
+            // undo restores the smaller bounds it was saved with
+            var saved = (X: inf.OX, Y: inf.OY, W: inf.Width, H: inf.Height, Cells: inf.Serialize(), Gates: inf.SerializeGates());
+            inf.EnsureCovers(inf.OX - 10, inf.OY, inf.OX, inf.OY);
+            inf.SetBounds(saved.X, saved.Y, saved.W, saved.H);
+            inf.LoadGates(saved.Gates, 1, 1);
+            Check(inf.Load(saved.Cells) && inf.Serialize() == saved.Cells && inf.SerializeGates().SequenceEqual(saved.Gates),
+                "infinite: restoring saved bounds round-trips");
+        }
+
         Console.WriteLine(failed == 0 ? "Tile tests pass." : $"{failed} tile check(s) failed.");
         return failed == 0 ? 0 : 1;
     }

@@ -32,6 +32,7 @@ Options:
 The board is a grid of cells, and the board starts empty. Drag gates from **ADD GATE** (top left of the board) onto the grid: each gate takes up 3×3 cells, and a level allows up to `Cols × Rows` gates. Its pin cells must be on the board, and it can't cover another gate's body or pin cells, or a terminal's. Dropping a gate onto wires clears the wire cells under its body (the drop outline turns amber when it will). Each level sets its board size in cells with `Width` and `Height` (if they're left at 0, the board is sized to fit `Cols × Rows` gates with `Gap` cells between them). `--selftest` checks that every level's board fits its terminals and at least its par number of gates. Each cell not under a gate is either **empty** (non-conductive) or **conductive**. A conductive cell connects to every conductive neighbour above, below, left and right, and a pin connects to the cell beside it. So two parallel wires need an empty cell between them. `Src/TileBoard.cs` turns the cells into nets and writes them into the circuit's wiring, so the simulator is unchanged.
 
 - **Crossings:** a third cell state, **crossing**, connects its left and right neighbours to each other and its top and bottom neighbours to each other, but keeps the two signals separate. Painting straight across a straight wire turns that cell into a crossing automatically. Clicking a conductive cell that has neighbours on both axes switches it between conductive and crossing.
+- **Infinite boards:** a level with `Infinite = true` (the sandbox) has no edges. The view pans with the middle mouse button or the arrow keys, zooms with the mouse wheel, and Home recentres it. The board grows to cover whatever is on screen (up to 1000 cells a side), and terminals sit on the grid as blocked cells so wires can run around them. The save stores the board's bounds with its cells.
 - **Short circuits:** a conductor with more than one driver (gate outputs or level inputs) is shown in red. Its inputs are left undriven, so the tests fail.
 
 `Src/Router.cs` (A* orthogonal routing) isn't used on this branch. It's kept for a future auto-route tool that paints cells for you.
@@ -56,6 +57,7 @@ Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 | Reset gate states | `R` |
 | Sim speed | `1`-`4` |
 | Levels menu | Esc / `L`; `N` / `P` for next/previous level |
+| Pan / zoom (sandbox) | Middle-drag or arrow keys / mouse wheel; Home recentres |
 
 Clicking a row of the truth table loads its inputs, so you can watch the circuit handle that case.
 

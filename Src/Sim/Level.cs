@@ -20,6 +20,8 @@ public sealed class Level
     public int Height { get; init; }
     /// <summary>Free cells between gates, used only to size a board whose Width/Height aren't set.</summary>
     public int Gap { get; init; } = 4;
+    /// <summary>The board has no edges: it starts at Width x Height and grows as the player pans around.</summary>
+    public bool Infinite { get; init; }
     public int MaxGates => Cols * Rows;
     /// <summary>Sequential levels keep state between test rows (no reset), so memory matters.</summary>
     public bool Sequential { get; init; }
@@ -226,8 +228,8 @@ public static class Levels
         new Level
         {
             Id = "sandbox", Name = "SANDBOX",
-            Description = "No goals, no tests. A big board to build whatever you like: oscillators, counters, adders...",
-            Inputs = ["I0", "I1", "I2", "I3"], Outputs = ["O0", "O1", "O2", "O3"], Cols = 7, Rows = 5, Par = 0, Width = 40, Height = 28,
+            Description = "No goals, no tests. An endless board to build whatever you like: oscillators, counters, adders...\n\nPan with the middle mouse button or the arrow keys, zoom with the mouse wheel, Home to recenter.",
+            Inputs = ["I0", "I1", "I2", "I3"], Outputs = ["O0", "O1", "O2", "O3"], Cols = 16, Rows = 16, Par = 0, Width = 40, Height = 28, Infinite = true,
         },
     };
 }

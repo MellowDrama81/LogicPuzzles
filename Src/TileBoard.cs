@@ -4,9 +4,9 @@ using Gate.Sim;
 namespace Gate;
 
 /// <summary>
-/// Cell-based wiring. The board is a grid of cells; gates occupy 3x3 blocks laid out in a fixed array with
-/// <see cref="Gap"/> free cells between them. Each free cell is either empty (non-conductive), conductive,
-/// or a crossing.
+/// Cell-based wiring. The board is a grid of cells; the player places gates (3x3 blocks) on it. Each cell not
+/// under a gate is either empty (non-conductive), conductive, or a crossing. A board is either a fixed size or
+/// infinite (it grows as the player explores it).
 ///
 /// Conductive cells connect to every conductive edge-neighbour. A crossing carries two separate signals:
 /// its left/right neighbours connect to each other, and so do its top/bottom neighbours, but not across.
@@ -22,10 +22,32 @@ sealed class TileBoard
     public const int Body = 3;
     static readonly byte[] Sides = { N, E, S, W };
 
-    public readonly int Cols, Rows, Gap, Pitch, MarginX, MarginY, Width, Height;
-    public readonly byte[] Cell;
-    public readonly int[] InRows, OutRows;
-    readonly int[] _owner; // gate index occupying a cell, or -1
+    public readonly int Cols, Rows, Gap, Pitch, MarginX, MarginY;
+
+    /// <summary>
+    /// Size of the cell arrays. Cells are addressed by array coordinates (0..Width-1, 0..Height-1); the world
+    /// coordinate of array cell (x,y) is (x + OX, y + OY). A finite board never changes size and has OX = OY = 0.
+    /// An infinite board grows (see <see cref="EnsureCovers"/>) and shifts its origin when it grows left or up.
+    /// </summary>
+    public int Width { get; private set; }
+    public int Height { get; private set; }
+    public int OX { get; private set; }
+    public int OY { get; private set; }
+    public readonly bool Infinite;
+    public byte[] Cell;
+    /// <summary>Terminal rows in array coordinates.</summary>
+    public int[] InRows, OutRows;
+    int[] _owner; // gate index occupying a cell, Blocked under a terminal box, or Free
+
+    const int Free = -1, Blocked = -2;
+    /// <summary>On an infinite board terminals sit on the grid: their box covers this many cells beside the pin.</summary>
+    public const int TermCells = 5;
+    /// <summary>An infinite board never grows beyond this many cells on a side.</summary>
+    public const int MaxSide = 1000;
+
+    // terminal positions in world coordinates: pin cell column, and one row per terminal
+    readonly int _inX, _outX;
+    readonly int[] _inRowsW, _outRowsW;
 
     /// <summary>
     /// Top-left cell of each gate's 3x3 body, or <see cref="Unplaced"/>. The circuit has a fixed number of gate
@@ -62,7 +84,11 @@ sealed class TileBoard
     /// when given (&gt; 0), otherwise it is sized to hold the old fixed gate array with <paramref name="gap"/>
     /// free cells between gates.
     /// </summary>
-    public TileBoard(int cols, int rows, int gap, int inputs, int outputs, int width = 0, int height = 0)
+    /// <param name="infinite">
+    /// The board starts at the given size (terminals on its left and right edges) and grows in every direction
+    /// as needed. Terminals then occupy cells, so wires can run around them.
+    /// </param>
+    public TileBoard(int cols, int rows, int gap, int inputs, int outputs, int width = 0, int height = 0, bool infinite = false)
     {
         Cols = cols;
         Rows = rows;
@@ -70,21 +96,102 @@ sealed class TileBoard
         Pitch = Body + gap;
         MarginX = gap;
         MarginY = Math.Max(2, gap);
-        Width = width > 0 ? Math.Max(width, MinSide) : 2 * MarginX + cols * Pitch - gap;
-        Height = height > 0 ? Math.Max(height, MinSide) : 2 * MarginY + rows * Pitch - gap;
-        Cell = new byte[Width * Height];
-        InRows = TerminalRows(inputs, Height);
-        OutRows = TerminalRows(outputs, Height);
+        Infinite = infinite;
+        int w = width > 0 ? Math.Max(width, MinSide) : 2 * MarginX + cols * Pitch - gap;
+        int h = height > 0 ? Math.Max(height, MinSide) : 2 * MarginY + rows * Pitch - gap;
 
-        _owner = new int[Width * Height];
+        _inX = 0;
+        _outX = w - 1;
+        _inRowsW = TerminalRows(inputs, h);
+        _outRowsW = TerminalRows(outputs, h);
+        if (infinite)
+        {
+            // leave room for the terminal boxes on both sides and a little space above and below
+            OX = -(TermCells + 2);
+            OY = -2;
+            w += 2 * (TermCells + 2);
+            h += 4;
+        }
+        Width = w;
+        Height = h;
+        Cell = new byte[w * h];
+        _owner = new int[w * h];
+        InRows = new int[inputs];
+        OutRows = new int[outputs];
         GatePos = new (int X, int Y)[cols * rows];
         Array.Fill(GatePos, Unplaced);
+        UpdateTerminalRows();
         RebuildOwners();
+    }
+
+    void UpdateTerminalRows()
+    {
+        for (int i = 0; i < InRows.Length; i++) InRows[i] = _inRowsW[i] - OY;
+        for (int o = 0; o < OutRows.Length; o++) OutRows[o] = _outRowsW[o] - OY;
+    }
+
+    /// <summary>
+    /// Resizes an infinite board to cover world cells [x0, x0+w) x [y0, y0+h), keeping every cell, gate and
+    /// terminal at the same world position. Anything outside the new bounds is dropped.
+    /// </summary>
+    public void SetBounds(int x0, int y0, int w, int h)
+    {
+        if (!Infinite || w <= 0 || h <= 0) return;
+        if (x0 == OX && y0 == OY && w == Width && h == Height) return;
+        var cells = new byte[w * h];
+        int dx = OX - x0, dy = OY - y0; // add to an old array coordinate to get the new one
+        for (int y = 0; y < Height; y++)
+        {
+            int ny = y + dy;
+            if (ny < 0 || ny >= h) continue;
+            for (int x = 0; x < Width; x++)
+            {
+                int nx = x + dx;
+                if (nx >= 0 && nx < w) cells[ny * w + nx] = Cell[y * Width + x];
+            }
+        }
+        for (int g = 0; g < GatePos.Length; g++)
+        {
+            if (!IsPlaced(g)) continue;
+            var (gx, gy) = (GatePos[g].X + dx, GatePos[g].Y + dy);
+            GatePos[g] = gx >= 1 && gy >= 1 && gx + Body <= w - 1 && gy + Body <= h - 1 ? (gx, gy) : Unplaced;
+        }
+        OX = x0;
+        OY = y0;
+        Width = w;
+        Height = h;
+        Cell = cells;
+        _owner = new int[w * h];
+        _root = [];
+        UpdateTerminalRows();
+        RebuildOwners();
+    }
+
+    /// <summary>
+    /// Grows an infinite board (never shrinks it) so it covers world cells [x0..x1] x [y0..y1]. Returns true if
+    /// it grew: array coordinates then change, so anything holding them must be refreshed.
+    /// </summary>
+    public bool EnsureCovers(int x0, int y0, int x1, int y1)
+    {
+        if (!Infinite) return false;
+        int nx0 = Math.Min(OX, x0), ny0 = Math.Min(OY, y0);
+        int nx1 = Math.Max(OX + Width - 1, x1), ny1 = Math.Max(OY + Height - 1, y1);
+        int w = Math.Min(nx1 - nx0 + 1, MaxSide), h = Math.Min(ny1 - ny0 + 1, MaxSide);
+        if (w < Width || h < Height) return false; // already at the size limit in that direction
+        if (nx0 == OX && ny0 == OY && w == Width && h == Height) return false;
+        SetBounds(nx0, ny0, w, h);
+        return true;
     }
 
     void RebuildOwners()
     {
-        Array.Fill(_owner, -1);
+        Array.Fill(_owner, Free);
+        if (Infinite)
+        {
+            // terminal boxes: TermCells wide, three rows tall, on the far side of each terminal's pin cell
+            for (int i = 0; i < InRows.Length; i++) BlockRect(_inX - OX - TermCells, InRows[i] - 1, TermCells, 3);
+            for (int o = 0; o < OutRows.Length; o++) BlockRect(_outX - OX + 1, OutRows[o] - 1, TermCells, 3);
+        }
         for (int g = 0; g < GatePos.Length; g++)
         {
             if (!IsPlaced(g)) continue;
@@ -93,6 +200,13 @@ sealed class TileBoard
                 for (int x = 0; x < Body; x++)
                     _owner[Index(bx + x, by + y)] = g;
         }
+    }
+
+    void BlockRect(int x0, int y0, int w, int h)
+    {
+        for (int y = y0; y < y0 + h; y++)
+            for (int x = x0; x < x0 + w; x++)
+                if (InBounds(x, y)) _owner[Index(x, y)] = Blocked;
     }
 
     static int[] TerminalRows(int count, int height)
@@ -107,7 +221,7 @@ sealed class TileBoard
 
     public int Index(int x, int y) => y * Width + x;
     public bool InBounds(int x, int y) => x >= 0 && y >= 0 && x < Width && y < Height;
-    public bool Paintable(int x, int y) => InBounds(x, y) && _owner[Index(x, y)] < 0;
+    public bool Paintable(int x, int y) => InBounds(x, y) && _owner[Index(x, y)] == Free;
     public bool Conductive(int x, int y) => InBounds(x, y) && Cell[Index(x, y)] != Empty;
 
     public (int X, int Y) BodyOrigin(int g) => GatePos[g];
@@ -131,7 +245,7 @@ sealed class TileBoard
         }
         RebuildOwners();
         for (int i = 0; i < Cell.Length; i++)
-            if (_owner[i] >= 0) Cell[i] = Empty;
+            if (_owner[i] != Free) Cell[i] = Empty;
     }
 
     /// <summary>
@@ -156,12 +270,12 @@ sealed class TileBoard
             for (int dx = 0; dx < Body; dx++)
             {
                 int i = Index(x + dx, y + dy);
-                if (blocked.Contains(i) || (_owner[i] >= 0 && _owner[i] != g)) return false;
+                if (blocked.Contains(i) || (_owner[i] != Free && _owner[i] != g)) return false;
             }
         foreach (var (dx, dy, _) in InPinCells.Append(OutPinCell))
         {
             int owner = _owner[Index(x + dx, y + dy)];
-            if (owner >= 0 && owner != g) return false;
+            if (owner != Free && owner != g) return false;
         }
         return true;
     }
@@ -220,8 +334,8 @@ sealed class TileBoard
                 var (bx, by) = BodyOrigin(p.Index);
                 return (bx + OutPinCell.DX, by + OutPinCell.DY, OutPinCell.Side);
             }
-            case PinKind.LevelIn: return (0, InRows[p.Index], W);
-            case PinKind.LevelOut: return (Width - 1, OutRows[p.Index], E);
+            case PinKind.LevelIn: return (_inX - OX, InRows[p.Index], W);
+            case PinKind.LevelOut: return (_outX - OX, OutRows[p.Index], E);
             default: return (-1, -1, 0);
         }
     }
@@ -387,7 +501,7 @@ sealed class TileBoard
         if (data is null || data.Length != Cell.Length) return false;
         for (int i = 0; i < data.Length; i++)
         {
-            if (_owner[i] >= 0) continue;
+            if (_owner[i] != Free) continue;
             Cell[i] = data[i] switch { 'x' => Crossing, '0' => Empty, _ => Wire };
         }
         return true;

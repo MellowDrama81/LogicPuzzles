@@ -16,6 +16,11 @@ public sealed class CircuitDto
     public string? Tiles { get; set; }
     /// <summary>Gate positions on the cell grid as [x0, y0, x1, y1, ...], -1 for gates not placed.</summary>
     public List<int>? GatePos { get; set; }
+    /// <summary>For an infinite board: the world cell at the top-left of <see cref="Tiles"/>, and its size.</summary>
+    public int TilesX { get; set; }
+    public int TilesY { get; set; }
+    public int TilesW { get; set; }
+    public int TilesH { get; set; }
 
     public static CircuitDto From(Circuit c)
     {

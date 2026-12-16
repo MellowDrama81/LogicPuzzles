@@ -109,6 +109,11 @@ public sealed class Game
     int _pressGate = -1, _dragGate = -1;      // gate under the press; gate being moved (-1 = a new one)
     (int X, int Y) _grab;                      // grabbed cell relative to the gate body's top-left cell
 
+    // camera for infinite boards: the world cell at the board's centre, and cell size in pixels
+    float _camX, _camY, _zoom = 22, _ts = 2;   // _ts = terminal text scale
+    bool _panning;
+    Vector2 _panLast;
+    const float MinZoom = 6, MaxZoom = 48;
     bool _showLevels;
     string _toast = "";
     double _toastT;
@@ -146,7 +151,7 @@ public sealed class Game
         _li = Math.Clamp(index, 0, _levels.Count - 1);
         var lv = Level;
         _c = new Circuit(lv.Cols, lv.Rows, lv.Inputs.Length, lv.Outputs.Length);
-        _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height);
+        _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height, lv.Infinite);
         if (_save.Circuits.TryGetValue(lv.Id, out var dto))
         {
             dto.ApplyTo(_c);
@@ -160,7 +165,8 @@ public sealed class Game
         _selectedRow = -1;
         _scroll = 0;
         _steps = 0;
-        _painting = _leftDown = _rightDown = _gateDragging = false;
+        _painting = _leftDown = _rightDown = _gateDragging = _panning = false;
+        RecenterCamera();
         _save.LastLevel = lv.Id;
         _save.Write();
     }
@@ -170,6 +176,7 @@ public sealed class Game
         var dto = CircuitDto.From(_c);
         dto.Tiles = _tiles.Serialize();
         dto.GatePos = _tiles.SerializeGates();
+        (dto.TilesX, dto.TilesY, dto.TilesW, dto.TilesH) = (_tiles.OX, _tiles.OY, _tiles.Width, _tiles.Height);
         return dto;
     }
 
@@ -183,6 +190,7 @@ public sealed class Game
     /// <summary>Gates first, then cells. Saves from before free placement get the old fixed gate layout.</summary>
     void LoadBoard(CircuitDto dto)
     {
+        if (_tiles.Infinite && dto.TilesW > 0 && dto.TilesH > 0) _tiles.SetBounds(dto.TilesX, dto.TilesY, dto.TilesW, dto.TilesH);
         if (dto.GatePos is null && dto.Tiles is not null) _tiles.PlaceDefaultGrid();
         else _tiles.LoadGates(dto.GatePos, _c.Inputs.Length, _c.OutputDrivers.Length);
         _tiles.Load(dto.Tiles);
@@ -271,6 +279,7 @@ public sealed class Game
     public void Update(double dt)
     {
         if (_toastT > 0) _toastT -= dt;
+        if (_tiles.Infinite) UpdateCamera(dt);
         if (_paused) return;
         _simAcc += dt * Speeds[_speed];
         int n = (int)Math.Min(_simAcc, 5000);
@@ -280,18 +289,71 @@ public sealed class Game
         _steps += n;
     }
 
+    // ================================================================== camera (infinite boards)
+
+    void RecenterCamera()
+    {
+        var lv = Level;
+        _camX = (lv.Width > 0 ? lv.Width : 40) / 2f;
+        _camY = (lv.Height > 0 ? lv.Height : 28) / 2f;
+        _zoom = 22;
+    }
+
+    void UpdateCamera(double dt)
+    {
+        if (_keyboard is { } kb && !_showLevels)
+        {
+            float step = (float)(700 * dt) / _zoom;
+            if (kb.IsKeyPressed(Key.Left)) _camX -= step;
+            if (kb.IsKeyPressed(Key.Right)) _camX += step;
+            if (kb.IsKeyPressed(Key.Up)) _camY -= step;
+            if (kb.IsKeyPressed(Key.Down)) _camY += step;
+        }
+
+        // grow the board to cover the view (plus a margin), but never in the middle of a stroke or drag:
+        // growing to the left or up shifts every array coordinate the input code may be holding
+        if (_leftDown || _rightDown || _painting || _gateDragging || _board.W <= 0) return;
+        const int margin = 6;
+        float halfW = _board.W / 2 / _zoom, halfH = _board.H / 2 / _zoom;
+        if (_tiles.EnsureCovers((int)MathF.Floor(_camX - halfW) - margin, (int)MathF.Floor(_camY - halfH) - margin,
+                                (int)MathF.Ceiling(_camX + halfW) + margin, (int)MathF.Ceiling(_camY + halfH) + margin))
+            Recompile();
+    }
+
+    /// <summary>Zooms around the mouse, keeping the world point under it fixed.</summary>
+    void ZoomAt(Vector2 m, float factor)
+    {
+        float cx = _board.X + _board.W / 2, cy = _board.Y + _board.H / 2;
+        float wx = _camX + (m.X - cx) / _zoom, wy = _camY + (m.Y - cy) / _zoom;
+        _zoom = Math.Clamp(_zoom * factor, MinZoom, MaxZoom);
+        _camX = wx - (m.X - cx) / _zoom;
+        _camY = wy - (m.Y - cy) / _zoom;
+    }
+
     // ================================================================== geometry
 
     void Layout()
     {
         _board = new RectF(0, TopH, _W - SideW, _H - TopH - BottomH);
         _side = new RectF(_W - SideW, TopH, SideW, _H - TopH - BottomH);
+        _palette = new RectF(_board.X + 14, _board.Y + 10, 190, PaletteH - 16);
+        if (_tiles.Infinite)
+        {
+            // the camera decides where array cell (0,0) lands; the palette floats over the board
+            _t = _zoom;
+            _gx = _board.X + _board.W / 2 + (_tiles.OX - _camX) * _t;
+            _gy = _board.Y + _board.H / 2 + (_tiles.OY - _camY) * _t;
+            _pr = Math.Clamp(_t * 0.24f, 2f, 7f);
+            _termH = MathF.Min(34, 2.6f * _t);
+            _ts = Math.Clamp(_termH / 17, 1, 2);
+            return;
+        }
+        _ts = 2;
         float availW = _board.W - 2 * (TermW + 20);
         float availH = _board.H - 20 - PaletteH;
         _t = Math.Clamp(MathF.Min(availW / _tiles.Width, availH / _tiles.Height), 8, 40);
         _gx = _board.X + (_board.W - _t * _tiles.Width) / 2;
         _gy = _board.Y + PaletteH + (_board.H - PaletteH - _t * _tiles.Height) / 2;
-        _palette = new RectF(_board.X + 14, _board.Y + 10, 190, PaletteH - 16);
         _pr = Math.Clamp(_t * 0.24f, 3f, 7f);
         _termH = MathF.Min(34, MinTerminalSpacing() * _t - 4);
     }
@@ -335,13 +397,15 @@ public sealed class Game
     RectF InTerm(int i)
     {
         var pin = PinPos(new PinRef(PinKind.LevelIn, i));
-        return new RectF(pin.X - TermW, pin.Y - _termH / 2, TermW, _termH);
+        float w = _tiles.Infinite ? TileBoard.TermCells * _t : TermW;
+        return new RectF(pin.X - w, pin.Y - _termH / 2, w, _termH);
     }
 
     RectF OutTerm(int o)
     {
         var pin = PinPos(new PinRef(PinKind.LevelOut, o));
-        return new RectF(pin.X, pin.Y - _termH / 2, TermW, _termH);
+        float w = _tiles.Infinite ? TileBoard.TermCells * _t : TermW;
+        return new RectF(pin.X, pin.Y - _termH / 2, w, _termH);
     }
 
     IEnumerable<PinRef> AllPins() => _tiles.AllPins(_c.Inputs.Length, _c.OutputDrivers.Length);
@@ -463,6 +527,14 @@ public sealed class Game
             _leftDown = true;
             _painting = _gateDragging = false;
         }
+        else if (button == MouseButton.Middle)
+        {
+            if (_tiles.Infinite && _board.Contains(_mouse) && !_showLevels)
+            {
+                _panning = true;
+                _panLast = _mouse;
+            }
+        }
         else if (button == MouseButton.Right)
         {
             if (_painting) { CancelPaint(); return; }
@@ -515,6 +587,12 @@ public sealed class Game
     void OnMouseMove(Vector2 p)
     {
         _mouse = p;
+        if (_panning)
+        {
+            _camX -= (p.X - _panLast.X) / _zoom;
+            _camY -= (p.Y - _panLast.Y) / _zoom;
+            _panLast = p;
+        }
         if (_leftDown && !_painting && !_gateDragging && Vector2.Distance(_mouse, _pressPos) > 4)
         {
             if (_pressPalette || _pressGate >= 0) BeginGateDrag();
@@ -705,6 +783,11 @@ public sealed class Game
     void OnMouseUp(IMouse mouse, MouseButton button)
     {
         _mouse = mouse.Position;
+        if (button == MouseButton.Middle)
+        {
+            _panning = false;
+            return;
+        }
         if (button == MouseButton.Right)
         {
             if (_rightDown)
@@ -770,6 +853,7 @@ public sealed class Game
     void OnScroll(float dy)
     {
         if (_side.Contains(_mouse)) _scroll -= dy * 3;
+        else if (_tiles.Infinite && _board.Contains(_mouse) && !_showLevels) ZoomAt(_mouse, MathF.Pow(1.15f, dy));
     }
 
     void OnKeyDown(IKeyboard kb, Key key, int scancode)
@@ -783,6 +867,7 @@ public sealed class Game
             case Key.Space: _paused = !_paused; break;
             case Key.S when _paused: _c.Step(); _steps++; break;
             case Key.R: ResetSim(); break;
+            case Key.Home when _tiles.Infinite: RecenterCamera(); break;
             case Key.Escape:
                 if (_painting) CancelPaint(); else if (_gateDragging) _gateDragging = _leftDown = false;
                 else _showLevels = !_showLevels;
@@ -838,14 +923,15 @@ public sealed class Game
 
         // empty cells are faint squares, so the grid is visible
         float gap = MathF.Max(1f, MathF.Round(_t * 0.06f));
-        for (int y = 0; y < _tiles.Height; y++)
-            for (int x = 0; x < _tiles.Width; x++)
+        var (x0, y0, x1, y1) = VisibleCells();
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++)
                 if (_tiles.Paintable(x, y) && !_tiles.Conductive(x, y))
                     _b.Rect(_gx + x * _t + gap, _gy + y * _t + gap, _t - 2 * gap, _t - 2 * gap, Theme.Slot);
 
         // conductive cells: each cell is inset by the grid gap, and the gap is filled where two cells connect
-        for (int y = 0; y < _tiles.Height; y++)
-            for (int x = 0; x < _tiles.Width; x++)
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++)
                 if (_tiles.Conductive(x, y)) DrawCell(x, y, gap);
 
         // hovered cell
@@ -911,6 +997,13 @@ public sealed class Game
             _b.Rect(r.X, r.Y, r.W, r.H, Theme.Board.WithAlpha(0.6f));
         }
     }
+
+    /// <summary>Range of array cells that are on screen inside the board area.</summary>
+    (int X0, int Y0, int X1, int Y1) VisibleCells() => (
+        Math.Max(0, (int)MathF.Floor((_board.X - _gx) / _t)),
+        Math.Max(0, (int)MathF.Floor((_board.Y - _gy) / _t)),
+        Math.Min(_tiles.Width - 1, (int)MathF.Ceiling((_board.Right - _gx) / _t)),
+        Math.Min(_tiles.Height - 1, (int)MathF.Ceiling((_board.Bottom - _gy) / _t)));
 
     Color4 NetColor(TileBoard.NetInfo? n) =>
         n is null || n.DriverCount == 0 ? Theme.WireOff
@@ -995,9 +1088,9 @@ public sealed class Game
         bool hover = r.Contains(_mouse) && !_painting && !_showLevels;
         _b.RoundRect(r.X, r.Y, r.W, r.H, 6, hover ? Theme.ButtonHi : Theme.Panel);
         _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 2, on ? Theme.On : Theme.PanelEdge);
-        _b.Text(Level.Inputs[i], r.X + 10, r.Center.Y - 7, 2, Theme.Accent);
+        _b.Text(Level.Inputs[i], r.X + 5 * _ts, r.Center.Y - 3.5f * _ts, _ts, Theme.Accent);
         string v = on ? "1" : "0";
-        _b.Text(v, r.Right - 26, r.Center.Y - 7, 2, on ? Theme.On : Theme.Dim);
+        _b.Text(v, r.Right - 13 * _ts, r.Center.Y - 3.5f * _ts, _ts, on ? Theme.On : Theme.Dim);
     }
 
     void DrawOutputTerminal(int o, int matchRow)
@@ -1008,9 +1101,9 @@ public sealed class Game
         var edge = want is null ? (value ? Theme.On : Theme.PanelEdge) : (want == value ? Theme.Pass : Theme.Fail);
         _b.RoundRect(r.X, r.Y, r.W, r.H, 6, Theme.Panel);
         _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 2, edge);
-        _b.Text(value ? "1" : "0", r.X + 14, r.Center.Y - 7, 2, value ? Theme.On : Theme.Dim);
+        _b.Text(value ? "1" : "0", r.X + 7 * _ts, r.Center.Y - 3.5f * _ts, _ts, value ? Theme.On : Theme.Dim);
         string name = Level.Outputs[o];
-        _b.Text(name, r.Right - 10 - Batch2D.TextWidth(name, 2), r.Center.Y - 7, 2, Theme.Warn);
+        _b.Text(name, r.Right - 5 * _ts - Batch2D.TextWidth(name, _ts), r.Center.Y - 3.5f * _ts, _ts, Theme.Warn);
         if (want is { } w)
             _b.Text("WANT " + (w ? "1" : "0"), r.X, r.Bottom + 4, 1.5f, w == value ? Theme.Pass : Theme.Fail);
     }
@@ -1281,7 +1374,9 @@ public sealed class Game
                     : "Conductive cell: connects to every conductive neighbour. Right-drag to erase.";
             return "Empty cell. Click or drag to make cells conductive.";
         }
-        return "Drag to paint conductive cells, right-drag to erase. Click unwired pins to toggle. T test, Ctrl+Z undo, Esc levels.";
+        return _tiles.Infinite
+            ? "Drag to paint cells, right-drag to erase. Middle-drag or arrows pan, wheel zooms, Home recenters."
+            : "Drag to paint conductive cells, right-drag to erase. Click unwired pins to toggle. T test, Ctrl+Z undo, Esc levels.";
     }
 
     void DrawLevelMenu()
