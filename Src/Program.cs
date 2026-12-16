@@ -176,6 +176,21 @@ static class SelfTest
                 Check(c.Gates[0].Drivers[GateCell.A].IsNone && c.Gates[0].Drivers[GateCell.B].IsNone, "plain cells: shorted pins undriven");
             }
         }
+        // every level's board must have room for its terminals and at least its par number of gates
+        foreach (var lv in Levels.All())
+        {
+            int nIn = lv.Inputs.Length, nOut = lv.Outputs.Length;
+            var t = new TileBoard(lv.Cols, lv.Rows, lv.Gap, nIn, nOut, lv.Width, lv.Height);
+            bool terminalsFit = 2 * Math.Max(nIn, nOut) <= t.Height;
+            int placed = 0;
+            for (int y = 1; y < t.Height && placed < lv.MaxGates; y++)
+                for (int x = 1; x < t.Width && placed < lv.MaxGates; x++)
+                    if (t.CanPlace(placed, x, y, nIn, nOut)) t.Place(placed++, x, y);
+            if (!terminalsFit || placed < lv.Par)
+                Check(false, $"level {lv.Id}: {t.Width}x{t.Height} board fits {placed} gates (par {lv.Par}), terminals fit: {terminalsFit}");
+        }
+        Check(true, "every level's board fits its terminals and par gates");
+
         Console.WriteLine(failed == 0 ? "Tile tests pass." : $"{failed} tile check(s) failed.");
         return failed == 0 ? 0 : 1;
     }

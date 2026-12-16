@@ -54,7 +54,15 @@ sealed class TileBoard
     };
     static readonly (int DX, int DY, byte Side) OutPinCell = (3, 1, W);
 
-    public TileBoard(int cols, int rows, int gap, int inputs, int outputs)
+    /// <summary>Smallest board side: a gate (3 cells) plus a pin cell and a free cell on each side.</summary>
+    public const int MinSide = Body + 4;
+
+    /// <summary>
+    /// A board for cols x rows gate slots. Its size is <paramref name="width"/> x <paramref name="height"/> cells
+    /// when given (&gt; 0), otherwise it is sized to hold the old fixed gate array with <paramref name="gap"/>
+    /// free cells between gates.
+    /// </summary>
+    public TileBoard(int cols, int rows, int gap, int inputs, int outputs, int width = 0, int height = 0)
     {
         Cols = cols;
         Rows = rows;
@@ -62,8 +70,8 @@ sealed class TileBoard
         Pitch = Body + gap;
         MarginX = gap;
         MarginY = Math.Max(2, gap);
-        Width = 2 * MarginX + cols * Pitch - gap;
-        Height = 2 * MarginY + rows * Pitch - gap;
+        Width = width > 0 ? Math.Max(width, MinSide) : 2 * MarginX + cols * Pitch - gap;
+        Height = height > 0 ? Math.Max(height, MinSide) : 2 * MarginY + rows * Pitch - gap;
         Cell = new byte[Width * Height];
         InRows = TerminalRows(inputs, Height);
         OutRows = TerminalRows(outputs, Height);
@@ -115,7 +123,12 @@ sealed class TileBoard
 
     public void PlaceDefaultGrid()
     {
-        for (int g = 0; g < GatePos.Length; g++) GatePos[g] = GridOrigin(g);
+        for (int g = 0; g < GatePos.Length; g++)
+        {
+            // a level's own board size may not hold the whole old array: leave off any gate that doesn't fit
+            var (x, y) = GridOrigin(g);
+            GatePos[g] = x + Body <= Width - 1 && y + Body <= Height - 1 ? (x, y) : Unplaced;
+        }
         RebuildOwners();
         for (int i = 0; i < Cell.Length; i++)
             if (_owner[i] >= 0) Cell[i] = Empty;

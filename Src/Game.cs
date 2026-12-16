@@ -146,7 +146,7 @@ public sealed class Game
         _li = Math.Clamp(index, 0, _levels.Count - 1);
         var lv = Level;
         _c = new Circuit(lv.Cols, lv.Rows, lv.Inputs.Length, lv.Outputs.Length);
-        _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length);
+        _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height);
         if (_save.Circuits.TryGetValue(lv.Id, out var dto))
         {
             dto.ApplyTo(_c);

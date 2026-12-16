@@ -11,11 +11,16 @@ public sealed class Level
     public required string Description { get; init; }
     public required string[] Inputs { get; init; }
     public required string[] Outputs { get; init; }
+    /// <summary>Cols x Rows is how many gates the player may place (the board starts empty).</summary>
     public required int Cols { get; init; }
     public required int Rows { get; init; }
     public int Par { get; init; }
-    /// <summary>Free tiles between neighbouring gates (wiring space).</summary>
+    /// <summary>Board size in cells. 0 = size it to fit Cols x Rows gates with <see cref="Gap"/> cells between them.</summary>
+    public int Width { get; init; }
+    public int Height { get; init; }
+    /// <summary>Free cells between gates, used only to size a board whose Width/Height aren't set.</summary>
     public int Gap { get; init; } = 4;
+    public int MaxGates => Cols * Rows;
     /// <summary>Sequential levels keep state between test rows (no reset), so memory matters.</summary>
     public bool Sequential { get; init; }
     public List<TestRow> Tests { get; init; } = new();
@@ -98,63 +103,63 @@ public static class Levels
         {
             Id = "not", Name = "INVERTER",
             Description = "A gate has selector pins A, B on the left, data pins W, X on top and Y, Z below, and its output on the right. A and B pick which data pin reaches the output:\nA=0 B=0 -> W (top left)\nA=0 B=1 -> X (top right)\nA=1 B=0 -> Y (bottom left)\nA=1 B=1 -> Z (bottom right)\n\nDrag a gate from ADD GATE onto the grid. A hollow pin is unwired: click it to toggle between 0 (grey) and 1 (green). Drag across cells to paint wire between pins.\n\nGoal: OUT is the opposite of IN.",
-            Inputs = ["IN"], Outputs = ["OUT"], Cols = 2, Rows = 1, Par = 1,
+            Inputs = ["IN"], Outputs = ["OUT"], Cols = 2, Rows = 1, Par = 1, Width = 14, Height = 9,
             Tests = Truth(1, i => [!i[0]]),
         },
         new Level
         {
             Id = "and", Name = "AND",
             Description = "OUT is 1 only when both A and B are 1.",
-            Inputs = ["A", "B"], Outputs = ["OUT"], Cols = 2, Rows = 2, Par = 1,
+            Inputs = ["A", "B"], Outputs = ["OUT"], Cols = 2, Rows = 2, Par = 1, Width = 16, Height = 11,
             Tests = Truth(2, i => [i[0] && i[1]]),
         },
         new Level
         {
             Id = "xor", Name = "XOR",
             Description = "OUT is 1 when exactly one of A and B is 1.",
-            Inputs = ["A", "B"], Outputs = ["OUT"], Cols = 2, Rows = 2, Par = 1,
+            Inputs = ["A", "B"], Outputs = ["OUT"], Cols = 2, Rows = 2, Par = 1, Width = 16, Height = 11,
             Tests = Truth(2, i => [i[0] ^ i[1]]),
         },
         new Level
         {
             Id = "and3", Name = "TRIPLE AND",
             Description = "OUT is 1 only when A, B and C are all 1.\n\nHint: W, X, Y and Z do not have to be fixed. They can be wired to signals too.",
-            Inputs = ["A", "B", "C"], Outputs = ["OUT"], Cols = 3, Rows = 2, Par = 1,
+            Inputs = ["A", "B", "C"], Outputs = ["OUT"], Cols = 3, Rows = 2, Par = 1, Width = 18, Height = 13,
             Tests = Truth(3, i => [i[0] && i[1] && i[2]]),
         },
         new Level
         {
             Id = "mux2", Name = "SELECTOR",
             Description = "When SEL is 0, OUT copies D0. When SEL is 1, OUT copies D1.",
-            Inputs = ["SEL", "D0", "D1"], Outputs = ["OUT"], Cols = 3, Rows = 2, Par = 1,
+            Inputs = ["SEL", "D0", "D1"], Outputs = ["OUT"], Cols = 3, Rows = 2, Par = 1, Width = 18, Height = 13,
             Tests = Truth(3, i => [i[0] ? i[2] : i[1]]),
         },
         new Level
         {
             Id = "maj", Name = "MAJORITY",
             Description = "OUT is 1 when at least two of A, B and C are 1.",
-            Inputs = ["A", "B", "C"], Outputs = ["OUT"], Cols = 3, Rows = 2, Par = 1,
+            Inputs = ["A", "B", "C"], Outputs = ["OUT"], Cols = 3, Rows = 2, Par = 1, Width = 18, Height = 13,
             Tests = Truth(3, i => [(i[0] ? 1 : 0) + (i[1] ? 1 : 0) + (i[2] ? 1 : 0) >= 2]),
         },
         new Level
         {
             Id = "half", Name = "HALF ADDER",
             Description = "Add the bits A and B. SUM is the low bit of the result, CARRY the high bit.\nA gate output can feed as many inputs as you like.",
-            Inputs = ["A", "B"], Outputs = ["SUM", "CARRY"], Cols = 3, Rows = 2, Par = 2,
+            Inputs = ["A", "B"], Outputs = ["SUM", "CARRY"], Cols = 3, Rows = 2, Par = 2, Width = 20, Height = 13,
             Tests = Truth(2, i => [i[0] ^ i[1], i[0] && i[1]]),
         },
         new Level
         {
             Id = "par3", Name = "PARITY 3",
             Description = "OUT is 1 when an odd number of A, B, C are 1.",
-            Inputs = ["A", "B", "C"], Outputs = ["OUT"], Cols = 3, Rows = 2, Par = 2,
+            Inputs = ["A", "B", "C"], Outputs = ["OUT"], Cols = 3, Rows = 2, Par = 2, Width = 20, Height = 13,
             Tests = Truth(3, i => [i[0] ^ i[1] ^ i[2]]),
         },
         new Level
         {
             Id = "full", Name = "FULL ADDER",
             Description = "Add three bits A + B + CIN. SUM is the low bit, COUT the high bit.",
-            Inputs = ["A", "B", "CIN"], Outputs = ["SUM", "COUT"], Cols = 3, Rows = 3, Par = 3,
+            Inputs = ["A", "B", "CIN"], Outputs = ["SUM", "COUT"], Cols = 3, Rows = 3, Par = 3, Width = 24, Height = 16,
             Tests = Truth(3, i =>
             {
                 int s = (i[0] ? 1 : 0) + (i[1] ? 1 : 0) + (i[2] ? 1 : 0);
@@ -165,21 +170,21 @@ public static class Levels
         {
             Id = "mux4", Name = "4:1 MUX",
             Description = "S1 S0 form a 2-bit number n. OUT copies input Dn.\n(Scroll the table with the mouse wheel.)",
-            Inputs = ["S1", "S0", "D0", "D1", "D2", "D3"], Outputs = ["OUT"], Cols = 3, Rows = 3, Par = 1,
+            Inputs = ["S1", "S0", "D0", "D1", "D2", "D3"], Outputs = ["OUT"], Cols = 3, Rows = 3, Par = 1, Width = 20, Height = 16,
             Tests = Truth(6, i => [i[2 + Num(i[0], i[1])]]),
         },
         new Level
         {
             Id = "par4", Name = "PARITY 4",
             Description = "OUT is 1 when an odd number of A, B, C, D are 1.",
-            Inputs = ["A", "B", "C", "D"], Outputs = ["OUT"], Cols = 3, Rows = 3, Par = 3,
+            Inputs = ["A", "B", "C", "D"], Outputs = ["OUT"], Cols = 3, Rows = 3, Par = 3, Width = 24, Height = 16,
             Tests = Truth(4, i => [i[0] ^ i[1] ^ i[2] ^ i[3]]),
         },
         new Level
         {
             Id = "cmp", Name = "COMPARATOR",
             Description = "A1 A0 and B1 B0 are 2-bit numbers. GT is 1 when A > B. EQ is 1 when A = B.",
-            Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["GT", "EQ"], Cols = 4, Rows = 3, Par = 4,
+            Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["GT", "EQ"], Cols = 4, Rows = 3, Par = 4, Width = 28, Height = 18,
             Tests = Truth(4, i =>
             {
                 int a = Num(i[0], i[1]), b = Num(i[2], i[3]);
@@ -190,7 +195,7 @@ public static class Levels
         {
             Id = "add2", Name = "2-BIT ADDER",
             Description = "Add the 2-bit numbers A1 A0 and B1 B0. The 3-bit result is S2 S1 S0.",
-            Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["S2", "S1", "S0"], Cols = 4, Rows = 3, Par = 5,
+            Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["S2", "S1", "S0"], Cols = 4, Rows = 3, Par = 5, Width = 30, Height = 20,
             Tests = Truth(4, i =>
             {
                 int s = Num(i[0], i[1]) + Num(i[2], i[3]);
@@ -201,28 +206,28 @@ public static class Levels
         {
             Id = "latch", Name = "D LATCH",
             Description = "Memory! While EN is 1, Q copies D. While EN is 0, Q keeps its last value.\n\nThe tests run in order without resetting. A gate's output may be wired back into its own inputs.",
-            Inputs = ["D", "EN"], Outputs = ["Q"], Cols = 3, Rows = 2, Par = 1, Sequential = true,
+            Inputs = ["D", "EN"], Outputs = ["Q"], Cols = 3, Rows = 2, Par = 1, Width = 18, Height = 12, Sequential = true,
             Tests = Sequence("00>0", "10>0", "11>1", "01>0", "11>1", "10>1", "00>1", "01>0", "00>0", "10>0"),
         },
         new Level
         {
             Id = "toggle", Name = "TOGGLE",
             Description = "Q flips every time CLK goes from 0 to 1, and holds otherwise. Q starts at 0.\n\nEvery gate takes one step to react, so think about which signals change first.",
-            Inputs = ["CLK"], Outputs = ["Q"], Cols = 3, Rows = 2, Par = 2, Sequential = true,
+            Inputs = ["CLK"], Outputs = ["Q"], Cols = 3, Rows = 2, Par = 2, Width = 20, Height = 13, Sequential = true,
             Tests = Sequence("0>0", "1>1", "0>1", "1>0", "0>0", "1>1", "0>1", "1>0", "0>0"),
         },
         new Level
         {
             Id = "counter", Name = "COUNTER",
             Description = "Q1 Q0 is a 2-bit number that goes up by one on every rising edge of CLK, wrapping from 3 back to 0.",
-            Inputs = ["CLK"], Outputs = ["Q1", "Q0"], Cols = 4, Rows = 3, Par = 4, Sequential = true,
+            Inputs = ["CLK"], Outputs = ["Q1", "Q0"], Cols = 4, Rows = 3, Par = 4, Width = 26, Height = 18, Sequential = true,
             Tests = Sequence("0>00", "1>01", "0>01", "1>10", "0>10", "1>11", "0>11", "1>00", "0>00", "1>01"),
         },
         new Level
         {
             Id = "sandbox", Name = "SANDBOX",
             Description = "No goals, no tests. A big board to build whatever you like: oscillators, counters, adders...",
-            Inputs = ["I0", "I1", "I2", "I3"], Outputs = ["O0", "O1", "O2", "O3"], Cols = 7, Rows = 5, Par = 0,
+            Inputs = ["I0", "I1", "I2", "I3"], Outputs = ["O0", "O1", "O2", "O3"], Cols = 7, Rows = 5, Par = 0, Width = 40, Height = 28,
         },
     };
 }
