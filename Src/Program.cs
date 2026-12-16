@@ -102,10 +102,14 @@ static class SelfTest
         return 0;
     }
 
-    /// <summary>Checks tile wiring: an AND gate wired with tiles, where the two input wires cross.</summary>
+    /// <summary>
+    /// Checks cell wiring: an AND gate whose two input wires cross twice. With crossing cells the inputs stay
+    /// separate; with plain conductive cells there they short together.
+    /// </summary>
     public static int TileTest()
     {
         var level = Levels.All().First(l => l.Id == "and");
+        const int gap = 6; // wide enough for two parallel wires with a blank cell between them
         int failed = 0;
         void Check(bool ok, string what)
         {
@@ -116,31 +120,26 @@ static class SelfTest
         foreach (bool cross in new[] { true, false })
         {
             var c = new Circuit(level.Cols, level.Rows, level.Inputs.Length, level.Outputs.Length);
-            var t = new TileBoard(level.Cols, level.Rows, level.Gap, level.Inputs.Length, level.Outputs.Length);
+            var t = new TileBoard(level.Cols, level.Rows, gap, level.Inputs.Length, level.Outputs.Length);
             c.Gates[0].Fixed[GateCell.Z] = true; // AND
 
-            var inA = t.PinTile(new PinRef(PinKind.LevelIn, 0));
-            var inB = t.PinTile(new PinRef(PinKind.LevelIn, 1));
-            var pinA = t.PinTile(new PinRef(PinKind.GateIn, 0, GateCell.A));
-            var pinB = t.PinTile(new PinRef(PinKind.GateIn, 0, GateCell.B));
-            var gOut = t.PinTile(new PinRef(PinKind.GateOut, 0));
-            var lOut = t.PinTile(new PinRef(PinKind.LevelOut, 0));
+            var inA = t.PinCell(new PinRef(PinKind.LevelIn, 0));
+            var inB = t.PinCell(new PinRef(PinKind.LevelIn, 1));
+            var pinA = t.PinCell(new PinRef(PinKind.GateIn, 0, GateCell.A));
+            var pinB = t.PinCell(new PinRef(PinKind.GateIn, 0, GateCell.B));
+            var gOut = t.PinCell(new PinRef(PinKind.GateOut, 0));
+            var lOut = t.PinCell(new PinRef(PinKind.LevelOut, 0));
+            int colA = pinA.X - 1, colB = pinA.X - 3;
 
-            // input A: right to column pinA.X-1, up to pin A's row, right into pin A
-            t.Link(inA.X, inA.Y, inA.Side);
-            Paint(t, (inA.X, inA.Y), (pinA.X - 1, inA.Y), (pinA.X - 1, pinA.Y), (pinA.X, pinA.Y));
-            t.Link(pinA.X, pinA.Y, pinA.Side);
-            // input B: right to column pinB.X-2, up to pin B's row, right into pin B.
-            // This crosses wire A twice: once on A's horizontal run, once on A's vertical run.
-            t.Link(inB.X, inB.Y, inB.Side);
-            Paint(t, (inB.X, inB.Y), (pinB.X - 2, inB.Y), (pinB.X - 2, pinB.Y), (pinB.X, pinB.Y));
-            t.Link(pinB.X, pinB.Y, pinB.Side);
-            t.Cross[t.Index(pinB.X - 2, inA.Y)] = cross;
-            t.Cross[t.Index(pinA.X - 1, pinB.Y)] = cross;
+            // A: right to colA, up to pin A's row, right into pin A
+            Paint(t, (inA.X, inA.Y), (colA, inA.Y), (colA, pinA.Y), (pinA.X, pinA.Y));
+            // B: right to colB (crossing A's horizontal run), up to pin B's row, right (crossing A's vertical run)
+            Paint(t, (inB.X, inB.Y), (colB, inB.Y), (colB, pinB.Y), (pinB.X, pinB.Y));
+            byte state = cross ? TileBoard.Crossing : TileBoard.Wire;
+            t.Set(colB, inA.Y, state);
+            t.Set(colA, pinB.Y, state);
             // output: down from the gate output, then right to the output terminal
-            t.Link(gOut.X, gOut.Y, gOut.Side);
             Paint(t, (gOut.X, gOut.Y), (gOut.X, lOut.Y), (lOut.X, lOut.Y));
-            t.Link(lOut.X, lOut.Y, lOut.Side);
 
             int shorts = t.Compile(c);
             var results = Verifier.Run(c, level, out int failures);
@@ -148,37 +147,35 @@ static class SelfTest
             {
                 Check(shorts == 0, "crossing: no shorts");
                 Check(failures == 0, $"crossing: AND passes ({results.Length - failures}/{results.Length})");
-                var copy = new TileBoard(level.Cols, level.Rows, level.Gap, level.Inputs.Length, level.Outputs.Length);
+                var copy = new TileBoard(level.Cols, level.Rows, gap, level.Inputs.Length, level.Outputs.Length);
                 Check(copy.Load(t.Serialize()) && copy.Serialize() == t.Serialize(), "serialize round trip");
             }
             else
             {
-                Check(shorts == 1, $"junction: inputs shorted ({shorts} short)");
-                Check(c.Gates[0].Drivers[GateCell.A].IsNone && c.Gates[0].Drivers[GateCell.B].IsNone, "junction: shorted pins undriven");
+                Check(shorts == 1, $"plain cells: inputs shorted ({shorts} short)");
+                Check(c.Gates[0].Drivers[GateCell.A].IsNone && c.Gates[0].Drivers[GateCell.B].IsNone, "plain cells: shorted pins undriven");
             }
         }
         Console.WriteLine(failed == 0 ? "Tile tests pass." : $"{failed} tile check(s) failed.");
         return failed == 0 ? 0 : 1;
     }
 
-    /// <summary>Links tiles along straight segments between the given corner points.</summary>
+    /// <summary>Makes cells conductive along straight segments between the given corner points.</summary>
     static void Paint(TileBoard t, params (int X, int Y)[] corners)
     {
         for (int i = 0; i + 1 < corners.Length; i++)
         {
             var (x, y) = corners[i];
             var to = corners[i + 1];
+            t.Set(x, y, TileBoard.Wire);
             while ((x, y) != to)
             {
-                byte side = to.X > x ? TileBoard.E : to.X < x ? TileBoard.W : to.Y > y ? TileBoard.S : TileBoard.N;
-                t.Link(x, y, side);
-                var (dx, dy) = TileBoard.Step(side);
-                x += dx;
-                y += dy;
+                x += Math.Sign(to.X - x);
+                if (x == to.X) y += Math.Sign(to.Y - y);
+                t.Set(x, y, TileBoard.Wire);
             }
         }
     }
-
     static Circuit Build(Level level, string[] spec)
     {
         var c = new Circuit(level.Cols, level.Rows, level.Inputs.Length, level.Outputs.Length);

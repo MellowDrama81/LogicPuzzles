@@ -4,28 +4,30 @@ using Gate.Sim;
 namespace Gate;
 
 /// <summary>
-/// Tile-based wiring. The board is a grid of tiles; gates occupy 3x3 blocks laid out in a fixed array with
-/// <see cref="Gap"/> free tiles between them. Each free tile stores which of its four sides carry wire.
-/// Two neighbouring tiles are connected when both have the side facing the other.
+/// Cell-based wiring. The board is a grid of cells; gates occupy 3x3 blocks laid out in a fixed array with
+/// <see cref="Gap"/> free cells between them. Each free cell is either empty (non-conductive), conductive,
+/// or a crossing.
 ///
-/// A tile with all four sides is either a junction (everything connected) or, when <see cref="Cross"/> is set,
-/// a crossing where left-right and top-bottom are separate signals.
+/// Conductive cells connect to every conductive edge-neighbour. A crossing carries two separate signals:
+/// its left/right neighbours connect to each other, and so do its top/bottom neighbours, but not across.
+/// A pin (gate edge or terminal) connects to the cell next to it when that cell is conductive.
 ///
-/// <see cref="Compile"/> turns the tiles into nets and writes the result into the circuit's drivers, so the
-/// simulator never sees tiles.
+/// <see cref="Compile"/> turns the cells into nets and writes the result into the circuit's drivers, so the
+/// simulator never sees cells.
 /// </summary>
 sealed class TileBoard
 {
-    public const byte N = 1, E = 2, S = 4, W = 8, All = 15;
+    public const byte Empty = 0, Wire = 1, Crossing = 2;
+    public const byte N = 1, E = 2, S = 4, W = 8;
     public const int Body = 3;
+    static readonly byte[] Sides = { N, E, S, W };
 
     public readonly int Cols, Rows, Gap, Pitch, MarginX, MarginY, Width, Height;
-    public readonly byte[] Mask;
-    public readonly bool[] Cross;
+    public readonly byte[] Cell;
     public readonly int[] InRows, OutRows;
-    readonly int[] _owner; // gate index occupying a tile, or -1
+    readonly int[] _owner; // gate index occupying a cell, or -1
 
-    // Compile results, indexed by node = tile * 2 + (0 = main / horizontal half of a crossing, 1 = vertical half)
+    // Compile results, indexed by node = cell * 2 + (0 = main / horizontal half of a crossing, 1 = vertical half)
     int[] _root = [];
     readonly Dictionary<int, NetInfo> _nets = new();
 
@@ -36,14 +38,14 @@ sealed class TileBoard
         public bool Short => DriverCount > 1;
     }
 
-    /// <summary>Input pins relative to the gate body's top-left tile: the outside tile and its side facing the pin.</summary>
-    static readonly (int DX, int DY, byte Side)[] InPinTiles =
+    /// <summary>Input pins relative to the gate body's top-left cell: the outside cell and its side facing the pin.</summary>
+    static readonly (int DX, int DY, byte Side)[] InPinCells =
     {
         (-1, 0, E), (-1, 2, E),   // A, B on the left
         (0, -1, S), (2, -1, S),   // W, X on top
         (0, 3, N), (2, 3, N),     // Y, Z on the bottom
     };
-    static readonly (int DX, int DY, byte Side) OutPinTile = (3, 1, W);
+    static readonly (int DX, int DY, byte Side) OutPinCell = (3, 1, W);
 
     public TileBoard(int cols, int rows, int gap, int inputs, int outputs)
     {
@@ -55,8 +57,7 @@ sealed class TileBoard
         MarginY = Math.Max(2, gap);
         Width = 2 * MarginX + cols * Pitch - gap;
         Height = 2 * MarginY + rows * Pitch - gap;
-        Mask = new byte[Width * Height];
-        Cross = new bool[Width * Height];
+        Cell = new byte[Width * Height];
         InRows = TerminalRows(inputs, Height);
         OutRows = TerminalRows(outputs, Height);
 
@@ -73,6 +74,7 @@ sealed class TileBoard
 
     static int[] TerminalRows(int count, int height)
     {
+        // terminals at least 2 cells apart, so their wires don't touch where they leave the edge
         int spacing = Math.Clamp(height / Math.Max(count, 1), 2, 4);
         int start = (height - spacing * count) / 2;
         var rows = new int[count];
@@ -82,8 +84,8 @@ sealed class TileBoard
 
     public int Index(int x, int y) => y * Width + x;
     public bool InBounds(int x, int y) => x >= 0 && y >= 0 && x < Width && y < Height;
-    public int GateAt(int x, int y) => InBounds(x, y) ? _owner[Index(x, y)] : -1;
     public bool Paintable(int x, int y) => InBounds(x, y) && _owner[Index(x, y)] < 0;
+    public bool Conductive(int x, int y) => InBounds(x, y) && Cell[Index(x, y)] != Empty;
 
     public (int X, int Y) BodyOrigin(int g) => (MarginX + g % Cols * Pitch, MarginY + g / Cols * Pitch);
 
@@ -97,23 +99,21 @@ sealed class TileBoard
 
     public static byte Opposite(byte side) => side switch { N => S, S => N, E => W, _ => E };
 
-    public static int BitCount(byte m) => System.Numerics.BitOperations.PopCount(m);
-
-    /// <summary>The tile a pin attaches to, and the side of that tile facing the pin.</summary>
-    public (int X, int Y, byte Side) PinTile(PinRef p)
+    /// <summary>The cell a pin attaches to, and the side of that cell facing the pin.</summary>
+    public (int X, int Y, byte Side) PinCell(PinRef p)
     {
         switch (p.Kind)
         {
             case PinKind.GateIn:
             {
                 var (bx, by) = BodyOrigin(p.Index);
-                var t = InPinTiles[p.Pin];
+                var t = InPinCells[p.Pin];
                 return (bx + t.DX, by + t.DY, t.Side);
             }
             case PinKind.GateOut:
             {
                 var (bx, by) = BodyOrigin(p.Index);
-                return (bx + OutPinTile.DX, by + OutPinTile.DY, OutPinTile.Side);
+                return (bx + OutPinCell.DX, by + OutPinCell.DY, OutPinCell.Side);
             }
             case PinKind.LevelIn: return (0, InRows[p.Index], W);
             case PinKind.LevelOut: return (Width - 1, OutRows[p.Index], E);
@@ -132,71 +132,31 @@ sealed class TileBoard
         for (int o = 0; o < outputs; o++) yield return new PinRef(PinKind.LevelOut, o);
     }
 
-    /// <summary>True when side <paramref name="side"/> of tile (x,y) faces a pin (gate edge or terminal).</summary>
-    public bool FacesPin(int x, int y, byte side, int inputs, int outputs, out PinRef pin)
+    /// <summary>Sides of cell (x,y) whose neighbour is conductive.</summary>
+    public byte ConductiveNeighbours(int x, int y, Func<int, bool>? ignore = null)
     {
-        foreach (var p in AllPins(inputs, outputs))
+        byte m = 0;
+        foreach (byte side in Sides)
         {
-            var t = PinTile(p);
-            if (t.X == x && t.Y == y && t.Side == side) { pin = p; return true; }
+            var (dx, dy) = Step(side);
+            int nx = x + dx, ny = y + dy;
+            if (Conductive(nx, ny) && (ignore is null || !ignore(Index(nx, ny)))) m |= side;
         }
-        pin = PinRef.None;
-        return false;
+        return m;
     }
 
     // ------------------------------------------------------------------ editing
 
-    /// <summary>Connects tile (x,y) through <paramref name="side"/> to its neighbour (or to the pin there).</summary>
-    public void Link(int x, int y, byte side)
+    public void Set(int x, int y, byte state)
     {
-        if (!Paintable(x, y)) return;
-        var (dx, dy) = Step(side);
-        int nx = x + dx, ny = y + dy;
-        if (Paintable(nx, ny))
-        {
-            Mask[Index(x, y)] |= side;
-            Mask[Index(nx, ny)] |= Opposite(side);
-        }
-        else
-        {
-            // only a pin may sit beyond a non-paintable edge
-            Mask[Index(x, y)] |= side;
-        }
+        if (Paintable(x, y)) Cell[Index(x, y)] = state;
     }
 
-    public void Unlink(int x, int y, byte side)
-    {
-        if (!InBounds(x, y)) return;
-        int i = Index(x, y);
-        Mask[i] &= (byte)~side;
-        if (Mask[i] != All) Cross[i] = false;
-        var (dx, dy) = Step(side);
-        if (Paintable(x + dx, y + dy))
-        {
-            int n = Index(x + dx, y + dy);
-            Mask[n] &= (byte)~Opposite(side);
-            if (Mask[n] != All) Cross[n] = false;
-        }
-    }
-
-    public void Erase(int x, int y)
-    {
-        if (!Paintable(x, y)) return;
-        foreach (byte side in new[] { N, E, S, W })
-            if ((Mask[Index(x, y)] & side) != 0) Unlink(x, y, side);
-        Mask[Index(x, y)] = 0;
-        Cross[Index(x, y)] = false;
-    }
-
-    public void Clear()
-    {
-        Array.Clear(Mask);
-        Array.Clear(Cross);
-    }
+    public void Clear() => Array.Clear(Cell);
 
     // ------------------------------------------------------------------ nets
 
-    int NodeOf(int tile, byte side) => Cross[tile] && (side == N || side == S) ? tile * 2 + 1 : tile * 2;
+    int NodeOf(int cell, byte side) => Cell[cell] == Crossing && (side == N || side == S) ? cell * 2 + 1 : cell * 2;
 
     int Find(int a)
     {
@@ -212,27 +172,23 @@ sealed class TileBoard
     }
 
     /// <summary>
-    /// Works out which tiles form one net and writes the wiring into the circuit: every input pin on a net with
+    /// Works out which cells form one net and writes the wiring into the circuit: every input pin on a net with
     /// exactly one driver (gate output or level input) is driven by it. Nets with several drivers are shorts:
     /// their inputs are left undriven. Returns the number of shorted nets.
     /// </summary>
     public int Compile(Circuit c)
     {
-        int tiles = Width * Height;
-        if (_root.Length != tiles * 2) _root = new int[tiles * 2];
+        int cells = Width * Height;
+        if (_root.Length != cells * 2) _root = new int[cells * 2];
         for (int i = 0; i < _root.Length; i++) _root[i] = i;
-        for (int t = 0; t < tiles; t++)
-            if (Mask[t] != All) Cross[t] = false;
 
         for (int y = 0; y < Height; y++)
             for (int x = 0; x < Width; x++)
             {
                 int t = Index(x, y);
-                if (Mask[t] == 0) continue;
-                if (x + 1 < Width && (Mask[t] & E) != 0 && (Mask[t + 1] & W) != 0)
-                    Union(NodeOf(t, E), NodeOf(t + 1, W));
-                if (y + 1 < Height && (Mask[t] & S) != 0 && (Mask[t + Width] & N) != 0)
-                    Union(NodeOf(t, S), NodeOf(t + Width, N));
+                if (Cell[t] == Empty) continue;
+                if (x + 1 < Width && Cell[t + 1] != Empty) Union(NodeOf(t, E), NodeOf(t + 1, W));
+                if (y + 1 < Height && Cell[t + Width] != Empty) Union(NodeOf(t, S), NodeOf(t + Width, N));
             }
 
         _nets.Clear();
@@ -242,7 +198,6 @@ sealed class TileBoard
             return info;
         }
 
-        // drivers
         for (int g = 0; g < c.Gates.Length; g++)
             if (PinNet(new PinRef(PinKind.GateOut, g)) is { } root)
             {
@@ -258,7 +213,6 @@ sealed class TileBoard
                 n.DriverCount++;
             }
 
-        // sinks
         Node DriverFor(PinRef p) =>
             PinNet(p) is { } root && _nets.TryGetValue(root, out var n) && n.DriverCount == 1 ? n.Driver : Node.None;
 
@@ -271,45 +225,40 @@ sealed class TileBoard
         return _nets.Values.Count(n => n.Short);
     }
 
-    /// <summary>The net root a pin is attached to, or null if no wire reaches it.</summary>
+    /// <summary>The net root a pin is attached to, or null if the cell next to it isn't conductive.</summary>
     public int? PinNet(PinRef p)
     {
-        var (x, y, side) = PinTile(p);
-        if (!InBounds(x, y)) return null;
-        int t = Index(x, y);
-        if ((Mask[t] & side) == 0) return null;
-        return Find(NodeOf(t, side));
+        var (x, y, side) = PinCell(p);
+        if (!Conductive(x, y) || _root.Length == 0) return null;
+        return Find(NodeOf(Index(x, y), side));
     }
 
-    /// <summary>Net info for one half of a tile (vertical = the N/S half of a crossing).</summary>
-    public NetInfo? NetAt(int tile, bool vertical)
+    /// <summary>Net info for a cell (vertical = the top/bottom half of a crossing).</summary>
+    public NetInfo? NetAt(int cell, bool vertical)
     {
-        if (_root.Length == 0) return null;
-        int node = Cross[tile] && vertical ? tile * 2 + 1 : tile * 2;
+        if (_root.Length == 0 || Cell[cell] == Empty) return null;
+        int node = Cell[cell] == Crossing && vertical ? cell * 2 + 1 : cell * 2;
         return _nets.TryGetValue(Find(node), out var n) ? n : null;
     }
 
     // ------------------------------------------------------------------ save format
 
-    /// <summary>One character per tile: hex mask 0-f, or 'x' for a crossing.</summary>
+    /// <summary>One character per cell: '0' empty, '1' conductive, 'x' crossing.</summary>
     public string Serialize()
     {
-        var sb = new StringBuilder(Mask.Length);
-        for (int i = 0; i < Mask.Length; i++)
-            sb.Append(Cross[i] && Mask[i] == All ? 'x' : "0123456789abcdef"[Mask[i] & 15]);
+        var sb = new StringBuilder(Cell.Length);
+        foreach (byte c in Cell) sb.Append(c switch { Wire => '1', Crossing => 'x', _ => '0' });
         return sb.ToString();
     }
 
     public bool Load(string? data)
     {
         Clear();
-        if (data is null || data.Length != Mask.Length) return false;
+        if (data is null || data.Length != Cell.Length) return false;
         for (int i = 0; i < data.Length; i++)
         {
-            char ch = data[i];
-            if (ch == 'x') { Mask[i] = All; Cross[i] = true; }
-            else Mask[i] = (byte)Convert.ToInt32(ch.ToString(), 16);
-            if (_owner[i] >= 0) { Mask[i] = 0; Cross[i] = false; }
+            if (_owner[i] >= 0) continue;
+            Cell[i] = data[i] switch { 'x' => Crossing, '0' => Empty, _ => Wire };
         }
         return true;
     }

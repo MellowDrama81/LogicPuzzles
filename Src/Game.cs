@@ -99,8 +99,9 @@ public sealed class Game
     bool _leftDown, _painting, _rightDown, _erasedAny;
     PinRef _press = PinRef.None;
     (int X, int Y) _pressTile, _cur, _lastErase;
-    byte _enteredFrom;   // side of the current paint tile we came in through (0 = painting started here)
-    byte _curOrigMask;   // that tile's mask before this stroke reached it
+    byte _enteredFrom;      // side of the current paint cell the stroke came in through (0 = it started here)
+    bool _crossCandidate;   // the current cell was a straight wire across the stroke before it got here
+    readonly HashSet<int> _stroke = new();   // cells this stroke made conductive
 
     bool _showLevels;
     string _toast = "";
@@ -308,7 +309,7 @@ public sealed class Game
     Vector2 PinPos(PinRef p)
     {
         if (p.Kind == PinKind.None) return Vector2.Zero;
-        var (x, y, side) = _tiles.PinTile(p);
+        var (x, y, side) = _tiles.PinCell(p);
         return TileCenter(x, y) + SideDir(side) * (_t / 2);
     }
 
@@ -458,12 +459,12 @@ public sealed class Game
         var p = HitPin(m);
         if (p.Kind != PinKind.None)
         {
-            // disconnect the wire from this pin
-            var (x, y, side) = _tiles.PinTile(p);
-            if (_tiles.InBounds(x, y) && (_tiles.Mask[_tiles.Index(x, y)] & side) != 0)
+            // disconnect the pin by clearing the cell next to it
+            var (x, y, _) = _tiles.PinCell(p);
+            if (_tiles.Paintable(x, y) && _tiles.Conductive(x, y))
             {
                 PushUndo();
-                _tiles.Unlink(x, y, side);
+                _tiles.Set(x, y, TileBoard.Empty);
                 Changed();
             }
             return;
@@ -487,8 +488,8 @@ public sealed class Game
 
     void EraseTile((int X, int Y) t)
     {
-        if (!_tiles.Paintable(t.X, t.Y) || _tiles.Mask[_tiles.Index(t.X, t.Y)] == 0) return;
-        _tiles.Erase(t.X, t.Y);
+        if (!_tiles.Paintable(t.X, t.Y) || !_tiles.Conductive(t.X, t.Y)) return;
+        _tiles.Set(t.X, t.Y, TileBoard.Empty);
         _erasedAny = true;
         Changed();
     }
@@ -500,7 +501,7 @@ public sealed class Game
         if (_painting) PaintTo(TileAt(_mouse));
         if (_rightDown)
         {
-            // erase every tile between the last position and this one
+            // erase every cell between the last position and this one
             var t = TileAt(_mouse);
             var c = _lastErase;
             for (int guard = 0; guard < 500 && c != t; guard++)
@@ -515,45 +516,61 @@ public sealed class Game
 
     void BeginPaint()
     {
+        (int X, int Y) start;
+        byte enteredFrom = 0;
         if (_press.Kind != PinKind.None)
         {
-            // starting on a pin: the stroke begins on the pin's tile, already connected to it
-            var (x, y, side) = _tiles.PinTile(_press);
-            if (!_tiles.Paintable(x, y)) { _leftDown = false; return; }
-            PushUndo();
-            _painting = true;
-            _curOrigMask = _tiles.Mask[_tiles.Index(x, y)];
-            _tiles.Link(x, y, side);
-            _cur = (x, y);
-            _enteredFrom = side;
+            // starting on a pin: the stroke begins on the cell next to it
+            var (x, y, side) = _tiles.PinCell(_press);
+            start = (x, y);
+            enteredFrom = side;
         }
-        else if (_tiles.Paintable(_pressTile.X, _pressTile.Y))
-        {
-            PushUndo();
-            _painting = true;
-            _cur = _pressTile;
-            _enteredFrom = 0;
-            _curOrigMask = _tiles.Mask[_tiles.Index(_cur.X, _cur.Y)];
-        }
-        else
-        {
-            _leftDown = false;
-            return;
-        }
+        else start = _pressTile;
+
+        if (!_tiles.Paintable(start.X, start.Y)) { _leftDown = false; return; }
+        PushUndo();
+        _painting = true;
+        _stroke.Clear();
+        _cur = start;
+        _enteredFrom = enteredFrom;
+        _crossCandidate = enteredFrom != 0 && IsStraightAcross(start, enteredFrom, (-1, -1));
+        PaintCell(start);
         Changed();
+    }
+
+    void PaintCell((int X, int Y) t)
+    {
+        int i = _tiles.Index(t.X, t.Y);
+        if (_tiles.Cell[i] != TileBoard.Empty) return;
+        _tiles.Cell[i] = TileBoard.Wire;
+        _stroke.Add(i);
     }
 
     static byte Perpendicular(byte side) =>
         side is TileBoard.E or TileBoard.W ? (byte)(TileBoard.N | TileBoard.S) : (byte)(TileBoard.E | TileBoard.W);
 
     /// <summary>
-    /// Extends the current stroke tile by tile towards <paramref name="target"/>. Passing straight through a tile
-    /// that held only a perpendicular straight wire makes it a crossing; turning or stopping on a wire joins it.
+    /// True when cell <paramref name="t"/> was already a straight wire running across the stroke's direction of
+    /// travel (entering through <paramref name="enteredFrom"/>), ignoring cells this stroke painted and the cell
+    /// the stroke came from. Passing straight through such a cell turns it into a crossing.
+    /// </summary>
+    bool IsStraightAcross((int X, int Y) t, byte enteredFrom, (int X, int Y) from)
+    {
+        int i = _tiles.Index(t.X, t.Y);
+        if (_tiles.Cell[i] != TileBoard.Wire || _stroke.Contains(i)) return false;
+        int fromIndex = _tiles.InBounds(from.X, from.Y) ? _tiles.Index(from.X, from.Y) : -1;
+        byte around = _tiles.ConductiveNeighbours(t.X, t.Y, n => n == fromIndex || _stroke.Contains(n));
+        return around == Perpendicular(enteredFrom);
+    }
+
+    /// <summary>
+    /// Extends the current stroke cell by cell towards <paramref name="target"/>, making each cell conductive.
+    /// Passing straight through a straight wire that runs across the stroke makes that cell a crossing;
+    /// turning or stopping on a wire joins it.
     /// </summary>
     void PaintTo((int X, int Y) target)
     {
         bool changed = false;
-        int nIn = _c.Inputs.Length, nOut = _c.OutputDrivers.Length;
         for (int guard = 0; guard < 500 && _cur != target; guard++)
         {
             int dx = target.X - _cur.X, dy = target.Y - _cur.Y;
@@ -565,30 +582,20 @@ public sealed class Game
             else { options[count++] = vertical; if (dx != 0) options[count++] = horizontal; }
 
             bool moved = false;
-            int ci = _tiles.Index(_cur.X, _cur.Y);
             for (int k = 0; k < count && !moved; k++)
             {
                 byte side = options[k];
                 var (sx, sy) = TileBoard.Step(side);
-                int nx = _cur.X + sx, ny = _cur.Y + sy;
-                if (!_tiles.Paintable(nx, ny))
-                {
-                    // the only way past a gate body or the board edge is into a pin there
-                    if (_tiles.FacesPin(_cur.X, _cur.Y, side, nIn, nOut, out _) && (_tiles.Mask[ci] & side) == 0)
-                    {
-                        _tiles.Link(_cur.X, _cur.Y, side);
-                        changed = true;
-                    }
-                    continue;
-                }
+                var next = (X: _cur.X + sx, Y: _cur.Y + sy);
+                if (!_tiles.Paintable(next.X, next.Y)) continue;
 
-                if (_enteredFrom != 0 && side == TileBoard.Opposite(_enteredFrom) && _curOrigMask == Perpendicular(side))
-                    _tiles.Cross[ci] = true;
-                byte nextOrig = _tiles.Mask[_tiles.Index(nx, ny)];
-                _tiles.Link(_cur.X, _cur.Y, side);
-                _cur = (nx, ny);
-                _enteredFrom = TileBoard.Opposite(side);
-                _curOrigMask = nextOrig;
+                if (_crossCandidate && side == TileBoard.Opposite(_enteredFrom))
+                    _tiles.Cell[_tiles.Index(_cur.X, _cur.Y)] = TileBoard.Crossing;
+                byte entered = TileBoard.Opposite(side);
+                _crossCandidate = IsStraightAcross(next, entered, _cur);
+                PaintCell(next);
+                _cur = next;
+                _enteredFrom = entered;
                 moved = changed = true;
             }
             if (!moved) break;
@@ -643,14 +650,28 @@ public sealed class Game
         }
         else if (_press.Kind == PinKind.None && _tiles.Paintable(_pressTile.X, _pressTile.Y))
         {
-            int i = _tiles.Index(_pressTile.X, _pressTile.Y);
-            if (_tiles.Mask[i] == TileBoard.All)
+            var (x, y) = _pressTile;
+            int i = _tiles.Index(x, y);
+            if (_tiles.Cell[i] == TileBoard.Empty)
             {
                 PushUndo();
-                _tiles.Cross[i] = !_tiles.Cross[i];
+                _tiles.Cell[i] = TileBoard.Wire;
+                Changed();
+            }
+            else if (CanCross(x, y))
+            {
+                PushUndo();
+                _tiles.Cell[i] = _tiles.Cell[i] == TileBoard.Crossing ? TileBoard.Wire : TileBoard.Crossing;
                 Changed();
             }
         }
+    }
+
+    /// <summary>A cell can be a crossing when it has conductive neighbours on both axes.</summary>
+    bool CanCross(int x, int y)
+    {
+        byte n = _tiles.ConductiveNeighbours(x, y);
+        return (n & (TileBoard.N | TileBoard.S)) != 0 && (n & (TileBoard.E | TileBoard.W)) != 0;
     }
 
     void OnScroll(float dy)
@@ -722,25 +743,22 @@ public sealed class Game
         var lv = Level;
         _b.Rect(_board.X, _board.Y, _board.W, _board.H, Theme.Board);
 
-        // faint dot in every free tile shows the grid
-        float dot = MathF.Max(1.5f, _t * 0.08f);
+        // empty cells are faint squares, so the grid is visible
+        float gap = MathF.Max(1f, MathF.Round(_t * 0.06f));
         for (int y = 0; y < _tiles.Height; y++)
             for (int x = 0; x < _tiles.Width; x++)
-                if (_tiles.Paintable(x, y) && _tiles.Mask[_tiles.Index(x, y)] == 0)
-                {
-                    var c = TileCenter(x, y);
-                    _b.Rect(c.X - dot / 2, c.Y - dot / 2, dot, dot, Theme.PanelEdge);
-                }
+                if (_tiles.Paintable(x, y) && !_tiles.Conductive(x, y))
+                    _b.Rect(_gx + x * _t + gap, _gy + y * _t + gap, _t - 2 * gap, _t - 2 * gap, Theme.Slot);
 
-        // hovered tile
+        // conductive cells: each cell is inset by the grid gap, and the gap is filled where two cells connect
+        for (int y = 0; y < _tiles.Height; y++)
+            for (int x = 0; x < _tiles.Width; x++)
+                if (_tiles.Conductive(x, y)) DrawCell(x, y, gap);
+
+        // hovered cell
         var hover = TileAt(_mouse);
         if (!_showLevels && _tiles.Paintable(hover.X, hover.Y) && HitPin(_mouse).Kind == PinKind.None)
-            _b.RectOutline(_gx + hover.X * _t, _gy + hover.Y * _t, _t, _t, 1.5f, Theme.Accent.WithAlpha(0.45f));
-
-        float th = Math.Clamp(_t * 0.2f, 2f, 5f);
-        for (int y = 0; y < _tiles.Height; y++)
-            for (int x = 0; x < _tiles.Width; x++)
-                if (_tiles.Mask[_tiles.Index(x, y)] != 0) DrawTile(x, y, th);
+            _b.RectOutline(_gx + hover.X * _t, _gy + hover.Y * _t, _t, _t, 1.5f, Theme.Accent.WithAlpha(0.6f));
 
         for (int g = 0; g < _c.Gates.Length; g++) DrawGate(g);
         for (int i = 0; i < lv.Inputs.Length; i++) DrawInputTerminal(i);
@@ -757,36 +775,39 @@ public sealed class Game
         : n.Short ? Theme.Fail
         : Signal(_c.Value(n.Driver));
 
-    void DrawTile(int x, int y, float th)
+    void DrawCell(int x, int y, float gap)
     {
         int i = _tiles.Index(x, y);
-        byte m = _tiles.Mask[i];
-        var c = TileCenter(x, y);
-        float half = _t / 2;
+        float x0 = _gx + x * _t, y0 = _gy + y * _t;
+        bool cross = _tiles.Cell[i] == TileBoard.Crossing;
+        var hc = NetColor(_tiles.NetAt(i, false));
+        var vc = NetColor(_tiles.NetAt(i, true));
 
-        if (_tiles.Cross[i])
+        // bridges to the right and bottom neighbours (narrow where either cell is a crossing)
+        if (_tiles.Conductive(x + 1, y))
         {
-            // crossing: the horizontal wire runs through, the vertical one is broken around it (a bridge)
-            var hc = NetColor(_tiles.NetAt(i, false));
-            var vc = NetColor(_tiles.NetAt(i, true));
-            _b.Rect(c.X - half, c.Y - th / 2, _t, th, hc);
-            float gap = th * 1.7f;
-            _b.Rect(c.X - th / 2, c.Y - half, th, half - gap, vc);
-            _b.Rect(c.X - th / 2, c.Y + gap, th, half - gap, vc);
-            _b.Rect(c.X - th * 1.3f, c.Y - gap, th * 2.6f, th * 0.5f, vc);
-            _b.Rect(c.X - th * 1.3f, c.Y + gap - th * 0.5f, th * 2.6f, th * 0.5f, vc);
+            bool narrow = cross || _tiles.Cell[i + 1] == TileBoard.Crossing;
+            float h = narrow ? _t * 0.4f : _t - 2 * gap;
+            _b.Rect(x0 + _t - gap, y0 + (_t - h) / 2, 2 * gap, h, hc);
+        }
+        if (_tiles.Conductive(x, y + 1))
+        {
+            bool narrow = cross || _tiles.Cell[i + _tiles.Width] == TileBoard.Crossing;
+            float w = narrow ? _t * 0.4f : _t - 2 * gap;
+            _b.Rect(x0 + (_t - w) / 2, y0 + _t - gap, w, 2 * gap, vc);
+        }
+
+        if (!cross)
+        {
+            _b.Rect(x0 + gap, y0 + gap, _t - 2 * gap, _t - 2 * gap, hc);
             return;
         }
 
-        var col = NetColor(_tiles.NetAt(i, false));
-        foreach (byte side in new[] { TileBoard.N, TileBoard.E, TileBoard.S, TileBoard.W })
-            if ((m & side) != 0)
-                _b.Line(c, c + SideDir(side) * half, th, col);
-        _b.Rect(c.X - th / 2, c.Y - th / 2, th, th, col);
-
-        int bits = TileBoard.BitCount(m);
-        if (bits >= 3) _b.Circle(c.X, c.Y, th * 1.5f, col, 12);       // junction
-        else if (bits == 1) _b.Circle(c.X, c.Y, th * 0.85f, col, 10); // loose end
+        // crossing: a horizontal strip, with the vertical strip bridging over it
+        float s = _t * 0.4f, edge = MathF.Max(1.5f, _t * 0.08f);
+        _b.Rect(x0 + gap, y0 + (_t - s) / 2, _t - 2 * gap, s, hc);
+        _b.Rect(x0 + (_t - s) / 2 - edge, y0 + gap, s + 2 * edge, _t - 2 * gap, Theme.Board);
+        _b.Rect(x0 + (_t - s) / 2, y0 + gap, s, _t - 2 * gap, vc);
     }
 
     /// <summary>Wired pins are solid; an unwired pin is a ring showing its fixed value (green = 1, grey = 0).</summary>
@@ -1098,17 +1119,19 @@ public sealed class Game
         if (_tiles.Paintable(t.X, t.Y))
         {
             int i = _tiles.Index(t.X, t.Y);
-            byte m = _tiles.Mask[i];
-            var net = _tiles.NetAt(i, false);
-            if (m != 0 && net is { Short: true })
-                return $"SHORT CIRCUIT: this wire is driven by {net.DriverCount} outputs. Right-drag to erase.";
-            if (m == TileBoard.All)
-                return _tiles.Cross[i]
-                    ? "Crossing: the two wires pass over each other. Click to join them instead."
-                    : "Junction: all four wires are connected. Click to make it a crossing.";
-            if (m != 0) return "Wire. Drag to extend it, right-drag to erase.";
+            byte cell = _tiles.Cell[i];
+            var net = _tiles.NetAt(i, false) ?? _tiles.NetAt(i, true);
+            if (cell != TileBoard.Empty && net is { Short: true })
+                return $"SHORT CIRCUIT: this conductor is driven by {net.DriverCount} outputs. Right-drag to erase.";
+            if (cell == TileBoard.Crossing)
+                return "Crossing: left/right and top/bottom carry separate signals. Click to make it a plain conductive cell.";
+            if (cell == TileBoard.Wire)
+                return CanCross(t.X, t.Y)
+                    ? "Conductive cell: connects to every conductive neighbour. Click to make it a crossing."
+                    : "Conductive cell: connects to every conductive neighbour. Right-drag to erase.";
+            return "Empty cell. Click or drag to make cells conductive.";
         }
-        return "Drag to paint wire tile by tile, right-drag to erase. Click unwired pins to toggle. T test, Ctrl+Z undo, Esc levels.";
+        return "Drag to paint conductive cells, right-drag to erase. Click unwired pins to toggle. T test, Ctrl+Z undo, Esc levels.";
     }
 
     void DrawLevelMenu()
