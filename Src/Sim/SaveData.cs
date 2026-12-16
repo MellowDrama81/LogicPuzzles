@@ -67,7 +67,8 @@ public sealed class CircuitDto
     /// </summary>
     public bool ApplyTo(Circuit c)
     {
-        if (Cols != c.Cols || Rows != c.Rows || Fixed.Count > c.Gates.Length ||
+        // a save with driver lists must match the circuit's shape; a cell-based one only needs enough gate slots
+        if ((Drivers is not null && (Cols != c.Cols || Rows != c.Rows)) || Fixed.Count > c.Gates.Length ||
             (Drivers is not null && Drivers.Count != c.Gates.Length) ||
             (Outputs is not null && Outputs.Count != c.OutputDrivers.Length))
             return false;

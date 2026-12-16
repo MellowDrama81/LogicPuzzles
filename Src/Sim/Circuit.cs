@@ -35,10 +35,11 @@ public sealed class GateCell
 public sealed class Circuit
 {
     public readonly int Cols, Rows;
-    public readonly GateCell[] Gates;
+    /// <summary>Gate slots. Starts at cols x rows; levels without a gate limit grow it (<see cref="EnsureGateCount"/>).</summary>
+    public GateCell[] Gates { get; private set; }
     public readonly bool[] Inputs;
     public readonly Node[] OutputDrivers;
-    readonly bool[] _next;
+    bool[] _next;
 
     public Circuit(int cols, int rows, int inputCount, int outputCount)
     {
@@ -49,6 +50,18 @@ public sealed class Circuit
         Inputs = new bool[inputCount];
         OutputDrivers = new Node[outputCount];
         _next = new bool[Gates.Length];
+    }
+
+    /// <summary>Adds gate slots (all unwired, fixed values 0) until there are at least <paramref name="count"/>.</summary>
+    public void EnsureGateCount(int count)
+    {
+        if (count <= Gates.Length) return;
+        int old = Gates.Length;
+        var gates = Gates;
+        Array.Resize(ref gates, count);
+        for (int i = old; i < count; i++) gates[i] = new GateCell();
+        Gates = gates;
+        _next = new bool[count];
     }
 
     public bool Value(Node n) => n.Kind switch
@@ -105,6 +118,7 @@ public sealed class Circuit
     public Circuit Clone()
     {
         var c = new Circuit(Cols, Rows, Inputs.Length, OutputDrivers.Length);
+        c.EnsureGateCount(Gates.Length);
         for (int i = 0; i < Gates.Length; i++)
         {
             Array.Copy(Gates[i].Drivers, c.Gates[i].Drivers, GateCell.PinCount);

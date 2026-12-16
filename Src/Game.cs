@@ -154,6 +154,7 @@ public sealed class Game
         _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height, lv.Infinite);
         if (_save.Circuits.TryGetValue(lv.Id, out var dto))
         {
+            EnsureSlotsFor(dto);
             dto.ApplyTo(_c);
             LoadBoard(dto);
         }
@@ -191,9 +192,24 @@ public sealed class Game
 
     void Restore(CircuitDto dto)
     {
+        EnsureSlotsFor(dto);
         dto.ApplyTo(_c);
         LoadBoard(dto);
         Recompile();
+    }
+
+    /// <summary>On a level without a gate limit, makes sure there are gate slots for everything in a save.</summary>
+    void EnsureSlotsFor(CircuitDto dto)
+    {
+        if (!Level.UnlimitedGates) return;
+        GrowGates(Math.Max(dto.Fixed.Count, Math.Max(dto.Drivers?.Count ?? 0, (dto.GatePos?.Count ?? 0) / 2)));
+    }
+
+    /// <summary>Adds gate slots to both the circuit and the board, which must always have the same number.</summary>
+    void GrowGates(int count)
+    {
+        _c.EnsureGateCount(count);
+        _tiles.EnsureGateSlots(count);
     }
 
     /// <summary>Gates first, then cells. Saves from before free placement get the old fixed gate layout.</summary>
@@ -718,6 +734,7 @@ public sealed class Game
     {
         if (_pressPalette)
         {
+            if (_tiles.FreeSlot() < 0 && Level.UnlimitedGates) GrowGates(_c.Gates.Length * 2);
             if (_tiles.FreeSlot() < 0)
             {
                 Toast($"All {_tiles.GateCapacity} gates are on the board", Theme.Warn);
@@ -973,6 +990,7 @@ public sealed class Game
 
         // a little gate: square body with its seven pins
         float s = r.H - 14, ix = r.X + 10, iy = r.Y + 7;
+        if (Level.UnlimitedGates) free = 1;
         var col = free > 0 ? Theme.GateEdge : Theme.PanelEdge;
         _b.RoundRect(ix, iy, s, s, 4, free > 0 ? Theme.GateBody : Theme.GateIdle);
         _b.RoundRectOutline(ix, iy, s, s, 4, 1.5f, col);
@@ -984,6 +1002,12 @@ public sealed class Game
         if (dropRemoves)
         {
             _b.Text("DROP TO REMOVE", tx, r.Y + r.H / 2 - 7, 2, Theme.Fail);
+            return;
+        }
+        if (Level.UnlimitedGates)
+        {
+            _b.Text("ADD GATE", tx, r.Y + 7, 2, Theme.Text);
+            _b.Text($"{_tiles.PlacedCount} PLACED", tx, r.Y + r.H - 17, 2, Theme.Dim2);
             return;
         }
         _b.Text("ADD GATE", tx, r.Y + 7, 2, free > 0 ? Theme.Text : Theme.Dim);
@@ -1340,7 +1364,7 @@ public sealed class Game
                 ? "Moving a gate. Wires under the drop spot are cleared (amber outline). Drop on ADD GATE to remove it. Esc cancels."
                 : "Drop the gate on the grid. Wires under it are cleared (amber outline). Esc cancels.";
         if (_palette.Contains(_mouse))
-            return _tiles.FreeSlot() >= 0
+            return _tiles.FreeSlot() >= 0 || Level.UnlimitedGates
                 ? "Drag a gate onto the grid. Right-click a gate to remove it."
                 : $"All {_tiles.GateCapacity} gates are on the board. Remove one to place it elsewhere.";
 

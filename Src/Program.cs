@@ -256,6 +256,25 @@ static class SelfTest
                 "infinite: trimmed save reloads with the same gate position and wiring");
         }
 
+        // levels without a gate limit grow their gate slots; saves with more gates than the start load after growing
+        {
+            var big = new Circuit(8, 8, 4, 4);
+            big.EnsureGateCount(100);
+            big.Gates[99].Fixed[GateCell.W] = true;
+            var clone = big.Clone();
+            Check(big.Gates.Length == 100 && clone.Gates.Length == 100 && clone.Gates[99].Fixed[GateCell.W],
+                "unlimited: circuit grows to 100 gate slots and clones them all");
+            var dto = CircuitDto.From(big).Compact();
+            var fresh = new Circuit(8, 8, 4, 4);
+            bool tooSmall = !dto.ApplyTo(fresh);
+            fresh.EnsureGateCount(dto.Fixed.Count);
+            Check(tooSmall && dto.ApplyTo(fresh) && fresh.Gates[99].Fixed[GateCell.W],
+                "unlimited: a 100-gate save loads once the circuit has grown");
+            var board = new TileBoard(8, 8, 4, 4, 4, 40, 28, infinite: true);
+            board.EnsureGateSlots(100);
+            Check(board.GateCapacity == 100 && board.FreeSlot() == 0, "unlimited: board grows matching gate slots");
+        }
+
         Console.WriteLine(failed == 0 ? "Tile tests pass." : $"{failed} tile check(s) failed.");
         return failed == 0 ? 0 : 1;
     }

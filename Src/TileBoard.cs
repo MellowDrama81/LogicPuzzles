@@ -53,7 +53,7 @@ sealed class TileBoard
     /// Top-left cell of each gate's 3x3 body, or <see cref="Unplaced"/>. The circuit has a fixed number of gate
     /// slots (the level's Cols x Rows); the player places as many of them as they like, wherever they fit.
     /// </summary>
-    public readonly (int X, int Y)[] GatePos;
+    public (int X, int Y)[] GatePos { get; private set; }
     public static readonly (int X, int Y) Unplaced = (-1, -1);
 
     // Compile results, indexed by node = cell * 2 + (0 = main / horizontal half of a crossing, 1 = vertical half)
@@ -228,6 +228,17 @@ sealed class TileBoard
     public bool IsPlaced(int g) => GatePos[g].X >= 0;
     public int GateCapacity => GatePos.Length;
     public int PlacedCount => GatePos.Count(p => p.X >= 0);
+
+    /// <summary>Adds gate slots (off the board) until there are at least <paramref name="count"/>.</summary>
+    public void EnsureGateSlots(int count)
+    {
+        if (count <= GatePos.Length) return;
+        int old = GatePos.Length;
+        var pos = GatePos;
+        Array.Resize(ref pos, count);
+        for (int i = old; i < count; i++) pos[i] = Unplaced;
+        GatePos = pos;
+    }
 
     /// <summary>First gate slot that isn't on the board, or -1 when all are placed.</summary>
     public int FreeSlot() => Array.FindIndex(GatePos, p => p.X < 0);
