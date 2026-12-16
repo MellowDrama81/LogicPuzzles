@@ -181,11 +181,12 @@ public sealed class Game
             dto.Tiles = _tiles.SerializeRegion(x, y, w, h);
             dto.GatePos = _tiles.SerializeGatesRegion(x, y);
             (dto.TilesX, dto.TilesY, dto.TilesW, dto.TilesH) = (x, y, w, h);
-            return dto;
+            return dto.Compact();
         }
         dto.Tiles = _tiles.Serialize();
         dto.GatePos = _tiles.SerializeGates();
-        return dto;
+        // the cells define the wiring, so the per-gate driver lists aren't saved
+        return dto.Compact();
     }
 
     void Restore(CircuitDto dto)

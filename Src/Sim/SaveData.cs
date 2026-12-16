@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Gate.Sim;
 
@@ -7,11 +8,14 @@ public sealed class CircuitDto
 {
     public int Cols { get; set; }
     public int Rows { get; set; }
-    /// <summary>Per gate, bit p set = fixed value of pin p is 1.</summary>
+    /// <summary>Per gate, bit p set = fixed value of pin p is 1. Gates past the end of the list are all 0.</summary>
     public List<int> Fixed { get; set; } = new();
-    /// <summary>Per gate, per pin: "g12" (gate output), "i3" (level input) or null.</summary>
-    public List<List<string?>> Drivers { get; set; } = new();
-    public List<string?> Outputs { get; set; } = new();
+    /// <summary>
+    /// Per gate, per pin: "g12" (gate output), "i3" (level input) or null. Left out (null) when the wiring is
+    /// derived from <see cref="Tiles"/> instead.
+    /// </summary>
+    public List<List<string?>>? Drivers { get; set; }
+    public List<string?>? Outputs { get; set; }
     /// <summary>Tile wiring (one char per tile), when the board uses tile wiring. Drivers are then derived from it.</summary>
     public string? Tiles { get; set; }
     /// <summary>Gate positions on the cell grid as [x0, y0, x1, y1, ...], -1 for gates not placed.</summary>
@@ -24,7 +28,7 @@ public sealed class CircuitDto
 
     public static CircuitDto From(Circuit c)
     {
-        var dto = new CircuitDto { Cols = c.Cols, Rows = c.Rows };
+        var dto = new CircuitDto { Cols = c.Cols, Rows = c.Rows, Drivers = new(), Outputs = new() };
         foreach (var g in c.Gates)
         {
             int mask = 0;
@@ -37,25 +41,51 @@ public sealed class CircuitDto
         return dto;
     }
 
-    /// <summary>Copies this wiring into the circuit. Returns false if the shapes do not match.</summary>
+    /// <summary>
+    /// For a cell-based save: drops the driver lists (the cells define the wiring) and the trailing gates that
+    /// have no fixed values or position, which is most of them on a big board.
+    /// </summary>
+    public CircuitDto Compact()
+    {
+        Drivers = null;
+        Outputs = null;
+        int n = Fixed.Count;
+        while (n > 0 && Fixed[n - 1] == 0) n--;
+        Fixed.RemoveRange(n, Fixed.Count - n);
+        if (GatePos is { } pos)
+        {
+            int m = pos.Count;
+            while (m >= 2 && pos[m - 2] < 0) m -= 2;
+            pos.RemoveRange(m, pos.Count - m);
+        }
+        return this;
+    }
+
+    /// <summary>
+    /// Copies this circuit's fixed values, and its drivers if it has them, into the circuit. Returns false if the
+    /// shapes do not match.
+    /// </summary>
     public bool ApplyTo(Circuit c)
     {
-        if (Cols != c.Cols || Rows != c.Rows || Fixed.Count != c.Gates.Length || Drivers.Count != c.Gates.Length ||
-            Outputs.Count != c.OutputDrivers.Length)
+        if (Cols != c.Cols || Rows != c.Rows || Fixed.Count > c.Gates.Length ||
+            (Drivers is not null && Drivers.Count != c.Gates.Length) ||
+            (Outputs is not null && Outputs.Count != c.OutputDrivers.Length))
             return false;
 
         c.ClearAll();
         for (int i = 0; i < c.Gates.Length; i++)
         {
             var g = c.Gates[i];
+            int mask = i < Fixed.Count ? Fixed[i] : 0;
             for (int p = 0; p < GateCell.PinCount; p++)
             {
-                g.Fixed[p] = (Fixed[i] & (1 << p)) != 0;
-                g.Drivers[p] = p < Drivers[i].Count ? Decode(Drivers[i][p], c) : Node.None;
+                g.Fixed[p] = (mask & (1 << p)) != 0;
+                g.Drivers[p] = Drivers is not null && p < Drivers[i].Count ? Decode(Drivers[i][p], c) : Node.None;
             }
         }
-        for (int o = 0; o < c.OutputDrivers.Length; o++)
-            c.OutputDrivers[o] = Decode(Outputs[o], c);
+        if (Outputs is not null)
+            for (int o = 0; o < c.OutputDrivers.Length; o++)
+                c.OutputDrivers[o] = Decode(Outputs[o], c);
         return true;
     }
 
@@ -81,7 +111,7 @@ public sealed class SaveData
     public Dictionary<string, CircuitDto> Circuits { get; set; } = new();
     public string? LastLevel { get; set; }
 
-    static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+    static readonly JsonSerializerOptions Options = new() { WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     /// <summary>%LOCALAPPDATA%\GateGame\save.json, or the path in GATE_SAVE_PATH if set.</summary>
     public static string FilePath =>

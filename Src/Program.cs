@@ -169,6 +169,24 @@ static class SelfTest
                 Check(wires > 0 && copy.CanPlace(1, origin.X + 2, origin.Y + 4, nIn, nOut), $"placement: allowed over wires ({wires} under it)");
                 copy.Place(1, origin.X + 2, origin.Y + 4);
                 Check(copy.WiresUnder(origin.X + 2, origin.Y + 4) == 0, "placement: wires under the gate are cleared");
+
+                // a compact save (no driver lists) rebuilds the same working circuit from its cells
+                var dto = CircuitDto.From(c);
+                dto.Tiles = t.Serialize();
+                dto.GatePos = t.SerializeGates();
+                dto.Compact();
+                var json = System.Text.Json.JsonSerializer.Serialize(dto, new System.Text.Json.JsonSerializerOptions
+                    { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
+                var back = System.Text.Json.JsonSerializer.Deserialize<CircuitDto>(json)!;
+                var c2 = new Circuit(level.Cols, level.Rows, nIn, nOut);
+                var t2 = new TileBoard(level.Cols, level.Rows, gap, nIn, nOut);
+                bool applied = back.ApplyTo(c2);
+                t2.LoadGates(back.GatePos, nIn, nOut);
+                t2.Load(back.Tiles);
+                t2.Compile(c2);
+                Verifier.Run(c2, level, out int failures2);
+                Check(!json.Contains("Drivers") && applied && failures2 == 0,
+                    $"compact save: {json.Length} bytes, no driver lists, reloads and passes");
             }
             else
             {
