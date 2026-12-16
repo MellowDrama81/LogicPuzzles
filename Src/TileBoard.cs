@@ -37,17 +37,26 @@ sealed class TileBoard
     public byte[] Cell;
     /// <summary>Terminal rows in array coordinates.</summary>
     public int[] InRows, OutRows;
-    int[] _owner; // gate index occupying a cell, Blocked under a terminal box, or Free
+    int[] _owner; // gate index occupying a cell, a terminal's owner code under its box (InOwner/OutOwner), or Free
 
-    const int Free = -1, Blocked = -2;
+    const int Free = -1;
+    static int InOwner(int i) => -1000 - i;
+    static int OutOwner(int o) => -1_000_000 - o;
     /// <summary>On an infinite board terminals sit on the grid: their box covers this many cells beside the pin.</summary>
     public const int TermCells = 5;
     /// <summary>An infinite board never grows beyond this many cells on a side.</summary>
     public const int MaxSide = 1000;
 
-    // terminal positions in world coordinates: pin cell column, and one row per terminal
-    readonly int _inX, _outX;
-    readonly int[] _inRowsW, _outRowsW;
+    /// <summary>
+    /// Each terminal's pin cell in world coordinates, or null when it isn't on the board. On a level with fixed
+    /// terminals they sit on the board's left and right edges; with <see cref="FreeTerminals"/> the player places
+    /// and moves them, and adds as many as they like.
+    /// </summary>
+    (int X, int Y)?[] _inPos, _outPos;
+    public readonly bool FreeTerminals;
+    public int InputSlots => _inPos.Length;
+    readonly (int X, int Y)[] _defaultIn, _defaultOut;
+    public int OutputSlots => _outPos.Length;
 
     /// <summary>
     /// Top-left cell of each gate's 3x3 body, or <see cref="Unplaced"/>. The circuit has a fixed number of gate
@@ -88,8 +97,11 @@ sealed class TileBoard
     /// The board starts at the given size (terminals on its left and right edges) and grows in every direction
     /// as needed. Terminals then occupy cells, so wires can run around them.
     /// </param>
-    public TileBoard(int cols, int rows, int gap, int inputs, int outputs, int width = 0, int height = 0, bool infinite = false)
+    /// <param name="freeTerminals">Terminals start off the board and the player places them (infinite boards only).</param>
+    public TileBoard(int cols, int rows, int gap, int inputs, int outputs, int width = 0, int height = 0, bool infinite = false,
+        bool freeTerminals = false)
     {
+        FreeTerminals = freeTerminals && infinite;
         Cols = cols;
         Rows = rows;
         Gap = gap;
@@ -100,10 +112,17 @@ sealed class TileBoard
         int w = width > 0 ? Math.Max(width, MinSide) : 2 * MarginX + cols * Pitch - gap;
         int h = height > 0 ? Math.Max(height, MinSide) : 2 * MarginY + rows * Pitch - gap;
 
-        _inX = 0;
-        _outX = w - 1;
-        _inRowsW = TerminalRows(inputs, h);
-        _outRowsW = TerminalRows(outputs, h);
+        _inPos = new (int X, int Y)?[inputs];
+        _outPos = new (int X, int Y)?[outputs];
+        var inRows = TerminalRows(inputs, h);
+        var outRows = TerminalRows(outputs, h);
+        _defaultIn = Enumerable.Range(0, inputs).Select(i => (0, inRows[i])).ToArray();
+        _defaultOut = Enumerable.Range(0, outputs).Select(o => (w - 1, outRows[o])).ToArray();
+        if (!FreeTerminals)
+        {
+            for (int i = 0; i < inputs; i++) _inPos[i] = _defaultIn[i];
+            for (int o = 0; o < outputs; o++) _outPos[o] = _defaultOut[o];
+        }
         if (infinite)
         {
             // leave room for the terminal boxes on both sides and a little space above and below
@@ -116,18 +135,125 @@ sealed class TileBoard
         Height = h;
         Cell = new byte[w * h];
         _owner = new int[w * h];
-        InRows = new int[inputs];
-        OutRows = new int[outputs];
+        InRows = [];
+        OutRows = [];
         GatePos = new (int X, int Y)[cols * rows];
         Array.Fill(GatePos, Unplaced);
         UpdateTerminalRows();
         RebuildOwners();
     }
 
+    /// <summary>Terminal rows in array coordinates (-1 for a terminal not on the board).</summary>
     void UpdateTerminalRows()
     {
-        for (int i = 0; i < InRows.Length; i++) InRows[i] = _inRowsW[i] - OY;
-        for (int o = 0; o < OutRows.Length; o++) OutRows[o] = _outRowsW[o] - OY;
+        InRows = _inPos.Select(p => p is { } q ? q.Y - OY : -1).ToArray();
+        OutRows = _outPos.Select(p => p is { } q ? q.Y - OY : -1).ToArray();
+    }
+
+    // ------------------------------------------------------------------ terminals
+
+    /// <summary>Adds terminal slots (off the board) until there are at least this many inputs and outputs.</summary>
+    public void EnsureTerminalSlots(int inputs, int outputs)
+    {
+        if (inputs > _inPos.Length) Array.Resize(ref _inPos, inputs);
+        if (outputs > _outPos.Length) Array.Resize(ref _outPos, outputs);
+        UpdateTerminalRows();
+    }
+
+    /// <summary>Puts the level's starting terminals on the board's left and right edges, as on a fixed board.</summary>
+    public void PlaceDefaultTerminals()
+    {
+        for (int i = 0; i < _defaultIn.Length && i < _inPos.Length; i++) _inPos[i] = _defaultIn[i];
+        for (int o = 0; o < _defaultOut.Length && o < _outPos.Length; o++) _outPos[o] = _defaultOut[o];
+        UpdateTerminalRows();
+        RebuildOwners();
+    }
+
+    public int PlacedTerminals(bool output) => (output ? _outPos : _inPos).Count(p => p is not null);
+
+    public bool IsTerminalPlaced(bool output, int i)
+    {
+        var arr = output ? _outPos : _inPos;
+        return i < arr.Length && arr[i] is not null;
+    }
+
+    /// <summary>First input or output slot not on the board, or -1.</summary>
+    public int FreeTerminalSlot(bool output) => Array.FindIndex(output ? _outPos : _inPos, p => p is null);
+
+    /// <summary>
+    /// Array cells covered by a terminal box whose pin cell is (px,py): TermCells wide and three rows tall,
+    /// to the left of the pin cell for an input and to the right for an output.
+    /// </summary>
+    public static (int X, int Y, int W, int H) TerminalBox(bool output, int px, int py) =>
+        (output ? px + 1 : px - TermCells, py - 1, TermCells, 3);
+
+    /// <summary>
+    /// Whether terminal i can have its pin cell at array cell (px,py): its pin cell must be free, and its box must
+    /// be on the board, clear of gates, other terminals and every other pin cell. Wires under the box are cleared.
+    /// </summary>
+    public bool CanPlaceTerminal(bool output, int i, int px, int py, int inputs, int outputs)
+    {
+        if (!FreeTerminals) return false;
+        int self = output ? OutOwner(i) : InOwner(i);
+        if (!InBounds(px, py) || (_owner[Index(px, py)] != Free && _owner[Index(px, py)] != self)) return false;
+
+        var pins = new HashSet<int>();
+        foreach (var p in AllPins(inputs, outputs))
+        {
+            if (p.Kind == (output ? PinKind.LevelOut : PinKind.LevelIn) && p.Index == i) continue;
+            var (qx, qy, _) = PinCell(p);
+            if (InBounds(qx, qy)) pins.Add(Index(qx, qy));
+        }
+        if (pins.Contains(Index(px, py))) return false;
+        var (bx, by, bw, bh) = TerminalBox(output, px, py);
+        for (int y = by; y < by + bh; y++)
+            for (int x = bx; x < bx + bw; x++)
+            {
+                if (!InBounds(x, y)) return false;
+                int k = Index(x, y);
+                if (pins.Contains(k) || (_owner[k] != Free && _owner[k] != self)) return false;
+            }
+        return true;
+    }
+
+    /// <summary>Puts terminal i's pin cell at array cell (px,py), clearing wire cells under its box.</summary>
+    public void PlaceTerminal(bool output, int i, int px, int py)
+    {
+        (output ? _outPos : _inPos)[i] = (px + OX, py + OY);
+        UpdateTerminalRows();
+        RebuildOwners();
+        var (bx, by, bw, bh) = TerminalBox(output, px, py);
+        for (int y = by; y < by + bh; y++)
+            for (int x = bx; x < bx + bw; x++)
+                if (InBounds(x, y)) Cell[Index(x, y)] = Empty;
+    }
+
+    public void RemoveTerminal(bool output, int i)
+    {
+        (output ? _outPos : _inPos)[i] = null;
+        UpdateTerminalRows();
+        RebuildOwners();
+    }
+
+    /// <summary>Terminal pin cells in world coordinates as [x0, y0, x1, y1, ...], null pairs for terminals off the board.</summary>
+    public List<int?> SerializeTerminals(bool output) =>
+        (output ? _outPos : _inPos).SelectMany(p => p is { } q ? new int?[] { q.X, q.Y } : new int?[] { null, null }).ToList();
+
+    /// <summary>Restores free terminal positions (call after gates, before cells).</summary>
+    public void LoadTerminals(List<int?>? inputs, List<int?>? outputs)
+    {
+        if (!FreeTerminals) return;
+        void Fill((int X, int Y)?[] arr, List<int?>? data)
+        {
+            Array.Fill(arr, null);
+            if (data is null) return;
+            for (int i = 0; i < arr.Length && 2 * i + 1 < data.Count; i++)
+                if (data[2 * i] is { } x && data[2 * i + 1] is { } y) arr[i] = (x, y);
+        }
+        Fill(_inPos, inputs);
+        Fill(_outPos, outputs);
+        UpdateTerminalRows();
+        RebuildOwners();
     }
 
     /// <summary>
@@ -188,9 +314,11 @@ sealed class TileBoard
         Array.Fill(_owner, Free);
         if (Infinite)
         {
-            // terminal boxes: TermCells wide, three rows tall, on the far side of each terminal's pin cell
-            for (int i = 0; i < InRows.Length; i++) BlockRect(_inX - OX - TermCells, InRows[i] - 1, TermCells, 3);
-            for (int o = 0; o < OutRows.Length; o++) BlockRect(_outX - OX + 1, OutRows[o] - 1, TermCells, 3);
+            // terminal boxes sit on the grid, beside each terminal's pin cell
+            for (int i = 0; i < _inPos.Length; i++)
+                if (_inPos[i] is { } p) BlockRect(TerminalBox(false, p.X - OX, p.Y - OY), InOwner(i));
+            for (int o = 0; o < _outPos.Length; o++)
+                if (_outPos[o] is { } p) BlockRect(TerminalBox(true, p.X - OX, p.Y - OY), OutOwner(o));
         }
         for (int g = 0; g < GatePos.Length; g++)
         {
@@ -202,11 +330,11 @@ sealed class TileBoard
         }
     }
 
-    void BlockRect(int x0, int y0, int w, int h)
+    void BlockRect((int X, int Y, int W, int H) r, int owner)
     {
-        for (int y = y0; y < y0 + h; y++)
-            for (int x = x0; x < x0 + w; x++)
-                if (InBounds(x, y)) _owner[Index(x, y)] = Blocked;
+        for (int y = r.Y; y < r.Y + r.H; y++)
+            for (int x = r.X; x < r.X + r.W; x++)
+                if (InBounds(x, y)) _owner[Index(x, y)] = owner;
     }
 
     static int[] TerminalRows(int count, int height)
@@ -345,8 +473,10 @@ sealed class TileBoard
                 var (bx, by) = BodyOrigin(p.Index);
                 return (bx + OutPinCell.DX, by + OutPinCell.DY, OutPinCell.Side);
             }
-            case PinKind.LevelIn: return (_inX - OX, InRows[p.Index], W);
-            case PinKind.LevelOut: return (_outX - OX, OutRows[p.Index], E);
+            case PinKind.LevelIn:
+                return p.Index < _inPos.Length && _inPos[p.Index] is { } i ? (i.X - OX, i.Y - OY, W) : (-1, -1, (byte)0);
+            case PinKind.LevelOut:
+                return p.Index < _outPos.Length && _outPos[p.Index] is { } o ? (o.X - OX, o.Y - OY, E) : (-1, -1, (byte)0);
             default: return (-1, -1, 0);
         }
     }
@@ -359,8 +489,10 @@ sealed class TileBoard
             for (int p = 0; p < GateCell.PinCount; p++) yield return new PinRef(PinKind.GateIn, g, p);
             yield return new PinRef(PinKind.GateOut, g);
         }
-        for (int i = 0; i < inputs; i++) yield return new PinRef(PinKind.LevelIn, i);
-        for (int o = 0; o < outputs; o++) yield return new PinRef(PinKind.LevelOut, o);
+        for (int i = 0; i < inputs; i++)
+            if (IsTerminalPlaced(false, i)) yield return new PinRef(PinKind.LevelIn, i);
+        for (int o = 0; o < outputs; o++)
+            if (IsTerminalPlaced(true, o)) yield return new PinRef(PinKind.LevelOut, o);
     }
 
     /// <summary>Sides of cell (x,y) whose neighbour is conductive.</summary>
@@ -388,6 +520,12 @@ sealed class TileBoard
     {
         Array.Clear(Cell);
         Array.Fill(GatePos, Unplaced);
+        if (FreeTerminals)
+        {
+            Array.Fill(_inPos, null);
+            Array.Fill(_outPos, null);
+            UpdateTerminalRows();
+        }
         RebuildOwners();
     }
 
@@ -513,8 +651,10 @@ sealed class TileBoard
         }
 
         int termW = Infinite ? TermCells : 0;
-        foreach (int r in InRows) Add(_inX - OX - termW, r - 1, _inX - OX, r + 1);
-        foreach (int r in OutRows) Add(_outX - OX, r - 1, _outX - OX + termW, r + 1);
+        foreach (var p in _inPos)
+            if (p is { } q) Add(q.X - OX - termW, q.Y - OY - 1, q.X - OX, q.Y - OY + 1);
+        foreach (var p in _outPos)
+            if (p is { } q) Add(q.X - OX, q.Y - OY - 1, q.X - OX + termW, q.Y - OY + 1);
         foreach (var (gx, gy) in GatePos)
             if (gx >= 0) Add(gx - 1, gy - 1, gx + Body, gy + Body);
         for (int y = 0; y < Height; y++)

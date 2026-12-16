@@ -37,8 +37,8 @@ public sealed class Circuit
     public readonly int Cols, Rows;
     /// <summary>Gate slots. Starts at cols x rows; levels without a gate limit grow it (<see cref="EnsureGateCount"/>).</summary>
     public GateCell[] Gates { get; private set; }
-    public readonly bool[] Inputs;
-    public readonly Node[] OutputDrivers;
+    public bool[] Inputs { get; private set; }
+    public Node[] OutputDrivers { get; private set; }
     bool[] _next;
 
     /// <summary>
@@ -71,6 +71,13 @@ public sealed class Circuit
         Gates = gates;
         _next = new bool[count];
         if (_allActive) _active = Enumerable.Range(0, count).ToArray();
+    }
+
+    /// <summary>Adds level inputs and outputs (off, unwired) until there are at least this many.</summary>
+    public void EnsureTerminalCount(int inputs, int outputs)
+    {
+        if (inputs > Inputs.Length) { var a = Inputs; Array.Resize(ref a, inputs); Inputs = a; }
+        if (outputs > OutputDrivers.Length) { var a = OutputDrivers; Array.Resize(ref a, outputs); OutputDrivers = a; }
     }
 
     /// <summary>Simulates only these gates from now on. Gates left out keep their output at 0.</summary>
@@ -138,6 +145,7 @@ public sealed class Circuit
     {
         var c = new Circuit(Cols, Rows, Inputs.Length, OutputDrivers.Length);
         c.EnsureGateCount(Gates.Length);
+        c.EnsureTerminalCount(Inputs.Length, OutputDrivers.Length);
         if (!_allActive) { c._active = (int[])_active.Clone(); c._allActive = false; }
         for (int i = 0; i < Gates.Length; i++)
         {

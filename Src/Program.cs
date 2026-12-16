@@ -275,6 +275,54 @@ static class SelfTest
             Check(board.GateCapacity == 100 && board.FreeSlot() == 0, "unlimited: board grows matching gate slots");
         }
 
+        // free terminals: placed by the player, wired like anything else, saved by world position
+        {
+            var fb = new TileBoard(8, 8, 4, 1, 1, 40, 28, infinite: true, freeTerminals: true);
+            var fc = new Circuit(8, 8, 1, 1);
+            Check(!fb.IsTerminalPlaced(false, 0) && fb.FreeTerminalSlot(false) == 0 && fb.FreeTerminalSlot(true) == 0,
+                "free terminals: start off the board");
+            int ix = 12, iy = 12;                                  // input pin cell (array coordinates)
+            fb.Set(ix - 2, iy, TileBoard.Wire);                    // a wire where the input's box will go
+            Check(fb.CanPlaceTerminal(false, 0, ix, iy, 1, 1), "free terminals: input fits over a wire");
+            fb.PlaceTerminal(false, 0, ix, iy);
+            Check(!fb.Conductive(ix - 2, iy) && !fb.Paintable(ix - 2, iy), "free terminals: box clears and blocks its cells");
+            fb.Place(0, ix + 3, iy);                               // gate pin A's cell is two cells right of the input
+            fc.Gates[0].Fixed[GateCell.W] = true;                  // A=0 -> 1, A=1 -> Y = 0: an inverter
+            Paint(fb, (ix, iy), (ix + 2, iy));
+            var op = fb.PinCell(new PinRef(PinKind.GateOut, 0));
+            Check(!fb.CanPlaceTerminal(true, 0, ix + 2, iy + 1, 1, 1), "free terminals: output can't overlap a gate");
+            Check(fb.CanPlaceTerminal(true, 0, op.X + 3, op.Y, 1, 1), "free terminals: output fits beside the gate");
+            fb.PlaceTerminal(true, 0, op.X + 3, op.Y);
+            Paint(fb, (op.X, op.Y), (op.X + 3, op.Y));
+            fb.Compile(fc);
+            fc.Inputs[0] = false; fc.Settle(20);
+            bool off = fc.OutputValue(0);
+            fc.Inputs[0] = true; fc.Settle(20);
+            Check(off && !fc.OutputValue(0), "free terminals: input -> inverter -> output works");
+
+            var tin = fb.SerializeTerminals(false);
+            var tout = fb.SerializeTerminals(true);
+            var fb2 = new TileBoard(8, 8, 4, 1, 1, 40, 28, infinite: true, freeTerminals: true);
+            fb2.LoadTerminals(tin, tout);
+            fb2.LoadGates(fb.SerializeGates(), 1, 1);
+            fb2.Load(fb.Serialize());
+            var fc2 = new Circuit(8, 8, 1, 1);
+            fc2.Gates[0].Fixed[GateCell.W] = true;
+            fb2.Compile(fc2);
+            fc2.Settle(20);
+            Check(fb2.PinCell(new PinRef(PinKind.LevelOut, 0)) == fb.PinCell(new PinRef(PinKind.LevelOut, 0)) && fc2.OutputValue(0),
+                "free terminals: positions save and reload");
+
+            fb.EnsureTerminalSlots(3, 1);
+            fc.EnsureTerminalCount(3, 1);
+            Check(fb.FreeTerminalSlot(false) == 1 && fc.Inputs.Length == 3, "free terminals: slots grow");
+            fb.RemoveTerminal(true, 0);
+            fb.Compile(fc);
+            Check(fc.OutputDrivers[0].IsNone && fb.Paintable(op.X + 2, op.Y), "free terminals: removing an output unwires it and frees its cells");
+            fb.Clear();
+            Check(fb.PlacedTerminals(false) == 0, "free terminals: clearing the board removes them");
+        }
+
         // only placed gates are simulated: an unplaced gate stays at 0 even with W fixed to 1
         {
             var sim = new Circuit(2, 2, 1, 1);

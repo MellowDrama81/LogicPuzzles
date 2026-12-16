@@ -20,6 +20,12 @@ public sealed class CircuitDto
     public string? Tiles { get; set; }
     /// <summary>Gate positions on the cell grid as [x0, y0, x1, y1, ...], -1 for gates not placed.</summary>
     public List<int>? GatePos { get; set; }
+    /// <summary>
+    /// On a board where the player places terminals: each input's and output's pin cell in world coordinates as
+    /// [x0, y0, x1, y1, ...], null pairs for terminals not on the board. Null (absent) on other boards.
+    /// </summary>
+    public List<int?>? TermIn { get; set; }
+    public List<int?>? TermOut { get; set; }
     /// <summary>For an infinite board: the world cell at the top-left of <see cref="Tiles"/>, and its size.</summary>
     public int TilesX { get; set; }
     public int TilesY { get; set; }
@@ -58,6 +64,13 @@ public sealed class CircuitDto
             while (m >= 2 && pos[m - 2] < 0) m -= 2;
             pos.RemoveRange(m, pos.Count - m);
         }
+        foreach (var term in new[] { TermIn, TermOut })
+        {
+            if (term is null) continue;
+            int m = term.Count;
+            while (m >= 2 && term[m - 2] is null) m -= 2;
+            term.RemoveRange(m, term.Count - m);
+        }
         return this;
     }
 
@@ -70,7 +83,7 @@ public sealed class CircuitDto
         // a save with driver lists must match the circuit's shape; a cell-based one only needs enough gate slots
         if ((Drivers is not null && (Cols != c.Cols || Rows != c.Rows)) || Fixed.Count > c.Gates.Length ||
             (Drivers is not null && Drivers.Count != c.Gates.Length) ||
-            (Outputs is not null && Outputs.Count != c.OutputDrivers.Length))
+            (Outputs is not null && Outputs.Count > c.OutputDrivers.Length))
             return false;
 
         c.ClearAll();
@@ -85,7 +98,7 @@ public sealed class CircuitDto
             }
         }
         if (Outputs is not null)
-            for (int o = 0; o < c.OutputDrivers.Length; o++)
+            for (int o = 0; o < Outputs.Count; o++)
                 c.OutputDrivers[o] = Decode(Outputs[o], c);
         return true;
     }

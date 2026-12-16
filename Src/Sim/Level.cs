@@ -25,6 +25,8 @@ public sealed class Level
     public int MaxGates => Cols * Rows;
     /// <summary>No gate limit: Cols x Rows is only the starting number of slots, and more are added as needed.</summary>
     public bool UnlimitedGates { get; init; }
+    /// <summary>The player places, moves and adds inputs and outputs (infinite boards only). Inputs/Outputs are then just the starting set.</summary>
+    public bool FreeTerminals { get; init; }
     /// <summary>Sequential levels keep state between test rows (no reset), so memory matters.</summary>
     public bool Sequential { get; init; }
     public List<TestRow> Tests { get; init; } = new();
@@ -231,7 +233,7 @@ public static class Levels
         {
             Id = "sandbox", Name = "SANDBOX",
             Description = "No goals, no tests. An endless board to build whatever you like: oscillators, counters, adders...\n\nPan with the middle mouse button or the arrow keys, zoom with the mouse wheel, Home to recenter.",
-            Inputs = ["I0", "I1", "I2", "I3"], Outputs = ["O0", "O1", "O2", "O3"], Cols = 8, Rows = 8, Par = 0, Width = 40, Height = 28, Infinite = true, UnlimitedGates = true,
+            Inputs = ["I0", "I1", "I2", "I3"], Outputs = ["O0", "O1", "O2", "O3"], Cols = 8, Rows = 8, Par = 0, Width = 40, Height = 28, Infinite = true, UnlimitedGates = true, FreeTerminals = true,
         },
     };
 }

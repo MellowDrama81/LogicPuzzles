@@ -106,6 +106,11 @@ public sealed class Game
     // gate placement: dragging a new gate out of the palette, or an existing gate around the board
     RectF _palette;
     bool _pressPalette, _gateDragging;
+    RectF _paletteIn, _paletteOut;           // ADD INPUT / ADD OUTPUT, on levels where the player places terminals
+    bool _pressPalIn, _pressPalOut, _termDragging, _dragOut;
+    (bool Out, int I)? _pressTerm;           // terminal box under the press
+    int _dragTerm = -1;                      // terminal being moved (-1 = a new one)
+    (int X, int Y) _termGrab;                // pin cell minus the cell under the mouse
     int _pressGate = -1, _dragGate = -1;      // gate under the press; gate being moved (-1 = a new one)
     (int X, int Y) _grab;                      // grabbed cell relative to the gate body's top-left cell
 
@@ -151,7 +156,7 @@ public sealed class Game
         _li = Math.Clamp(index, 0, _levels.Count - 1);
         var lv = Level;
         _c = new Circuit(lv.Cols, lv.Rows, lv.Inputs.Length, lv.Outputs.Length);
-        _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height, lv.Infinite);
+        _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height, lv.Infinite, lv.FreeTerminals);
         if (_save.Circuits.TryGetValue(lv.Id, out var dto))
         {
             EnsureSlotsFor(dto);
@@ -166,7 +171,7 @@ public sealed class Game
         _selectedRow = -1;
         _scroll = 0;
         _steps = 0;
-        _painting = _leftDown = _rightDown = _gateDragging = _panning = false;
+        _painting = _leftDown = _rightDown = _gateDragging = _termDragging = _panning = false;
         RecenterCamera();
         _save.LastLevel = lv.Id;
         _save.Write();
@@ -175,6 +180,11 @@ public sealed class Game
     CircuitDto Snapshot()
     {
         var dto = CircuitDto.From(_c);
+        if (_tiles.FreeTerminals)
+        {
+            dto.TermIn = _tiles.SerializeTerminals(false);
+            dto.TermOut = _tiles.SerializeTerminals(true);
+        }
         if (_tiles.Infinite)
         {
             // only the part of the board that has something on it; the rest grows back as the view needs it
@@ -201,6 +211,8 @@ public sealed class Game
     /// <summary>On a level without a gate limit, makes sure there are gate slots for everything in a save.</summary>
     void EnsureSlotsFor(CircuitDto dto)
     {
+        if (Level.FreeTerminals)
+            GrowTerminals((dto.TermIn?.Count ?? 0) / 2, Math.Max((dto.TermOut?.Count ?? 0) / 2, dto.Outputs?.Count ?? 0));
         if (!Level.UnlimitedGates) return;
         GrowGates(Math.Max(dto.Fixed.Count, Math.Max(dto.Drivers?.Count ?? 0, (dto.GatePos?.Count ?? 0) / 2)));
     }
@@ -212,10 +224,26 @@ public sealed class Game
         _tiles.EnsureGateSlots(count);
     }
 
-    /// <summary>Gates first, then cells. Saves from before free placement get the old fixed gate layout.</summary>
+    /// <summary>Adds input and output slots to both the circuit and the board, which must always match.</summary>
+    void GrowTerminals(int inputs, int outputs)
+    {
+        _c.EnsureTerminalCount(inputs, outputs);
+        _tiles.EnsureTerminalSlots(_c.Inputs.Length, _c.OutputDrivers.Length);
+    }
+
+    string InName(int i) => i < Level.Inputs.Length ? Level.Inputs[i] : "I" + i;
+    string OutName(int o) => o < Level.Outputs.Length ? Level.Outputs[o] : "O" + o;
+
+    /// <summary>Terminals, then gates, then cells. Saves from before free placement get the old fixed gate layout.</summary>
     void LoadBoard(CircuitDto dto)
     {
         if (_tiles.Infinite && dto.TilesW > 0 && dto.TilesH > 0) _tiles.SetBounds(dto.TilesX, dto.TilesY, dto.TilesW, dto.TilesH);
+        if (_tiles.FreeTerminals)
+        {
+            // saves from before terminals could be moved keep them where they were
+            if (dto.TermIn is null && dto.TermOut is null) _tiles.PlaceDefaultTerminals();
+            else _tiles.LoadTerminals(dto.TermIn, dto.TermOut);
+        }
         if (dto.GatePos is null && dto.Tiles is not null) _tiles.PlaceDefaultGrid();
         else _tiles.LoadGates(dto.GatePos, _c.Inputs.Length, _c.OutputDrivers.Length);
         _tiles.Load(dto.Tiles);
@@ -337,7 +365,7 @@ public sealed class Game
 
         // grow the board to cover the view (plus a margin), but never in the middle of a stroke or drag:
         // growing to the left or up shifts every array coordinate the input code may be holding
-        if (_leftDown || _rightDown || _painting || _gateDragging || _board.W <= 0) return;
+        if (_leftDown || _rightDown || _painting || _gateDragging || _termDragging || _board.W <= 0) return;
         const int margin = 6;
         float halfW = _board.W / 2 / _zoom, halfH = _board.H / 2 / _zoom;
         if (_tiles.EnsureCovers((int)MathF.Floor(_camX - halfW) - margin, (int)MathF.Floor(_camY - halfH) - margin,
@@ -362,6 +390,12 @@ public sealed class Game
         _board = new RectF(0, TopH, _W - SideW, _H - TopH - BottomH);
         _side = new RectF(_W - SideW, TopH, SideW, _H - TopH - BottomH);
         _palette = new RectF(_board.X + 14, _board.Y + 10, 190, PaletteH - 16);
+        _paletteIn = _paletteOut = default;
+        if (Level.FreeTerminals)
+        {
+            _paletteIn = new RectF(_palette.Right + 10, _palette.Y, 150, _palette.H);
+            _paletteOut = new RectF(_paletteIn.Right + 10, _palette.Y, 150, _palette.H);
+        }
         if (_tiles.Infinite)
         {
             // the camera decides where array cell (0,0) lands; the palette floats over the board
@@ -385,6 +419,7 @@ public sealed class Game
 
     int MinTerminalSpacing()
     {
+        if (_tiles.FreeTerminals) return 3; // boxes are three cells tall and can't overlap
         int min = 4;
         foreach (var rows in new[] { _tiles.InRows, _tiles.OutRows })
             for (int i = 1; i < rows.Length; i++)
@@ -447,13 +482,27 @@ public sealed class Game
         }
         if (best.Kind != PinKind.None) return best;
 
-        // terminal boxes are generous targets too
+        // terminal boxes are generous targets too, except where dragging a box moves the terminal
+        if (_tiles.FreeTerminals) return PinRef.None;
         for (int i = 0; i < _c.Inputs.Length; i++)
             if (InTerm(i).Contains(m)) return new PinRef(PinKind.LevelIn, i);
         for (int o = 0; o < _c.OutputDrivers.Length; o++)
             if (OutTerm(o).Contains(m)) return new PinRef(PinKind.LevelOut, o);
         return PinRef.None;
     }
+
+    /// <summary>The placed terminal whose box is under the mouse, on a board where terminals can be moved.</summary>
+    (bool Out, int I)? TerminalAt(Vector2 m)
+    {
+        if (!_tiles.FreeTerminals) return null;
+        for (int i = 0; i < _c.Inputs.Length; i++)
+            if (_tiles.IsTerminalPlaced(false, i) && InTerm(i).Contains(m)) return (false, i);
+        for (int o = 0; o < _c.OutputDrivers.Length; o++)
+            if (_tiles.IsTerminalPlaced(true, o) && OutTerm(o).Contains(m)) return (true, o);
+        return null;
+    }
+
+    static PinRef TermPin(bool output, int i) => new(output ? PinKind.LevelOut : PinKind.LevelIn, i);
 
     int GateAt(Vector2 m)
     {
@@ -548,9 +597,12 @@ public sealed class Game
             _pressTile = TileAt(_mouse);
             _pressPos = _mouse;
             _pressPalette = _palette.Contains(_mouse);
+            _pressPalIn = _paletteIn.Contains(_mouse);
+            _pressPalOut = _paletteOut.Contains(_mouse);
             _pressGate = _press.Kind == PinKind.None ? GateAt(_mouse) : -1;
+            _pressTerm = _press.Kind == PinKind.None ? TerminalAt(_mouse) : null;
             _leftDown = true;
-            _painting = _gateDragging = false;
+            _painting = _gateDragging = _termDragging = false;
         }
         else if (button == MouseButton.Middle)
         {
@@ -563,7 +615,7 @@ public sealed class Game
         else if (button == MouseButton.Right)
         {
             if (_painting) { CancelPaint(); return; }
-            if (_gateDragging) { _gateDragging = _leftDown = false; return; }
+            if (_gateDragging || _termDragging) { _gateDragging = _termDragging = _leftDown = false; return; }
             if (_showLevels) { _showLevels = false; return; }
             if (_leftDown) return;
             RightPress(_mouse);
@@ -583,6 +635,13 @@ public sealed class Game
                 _tiles.Set(x, y, TileBoard.Empty);
                 Changed();
             }
+            return;
+        }
+        if (TerminalAt(m) is { } term)
+        {
+            PushUndo();
+            RemoveTerminal(term.Out, term.I);
+            Changed();
             return;
         }
         int g = GateAt(m);
@@ -621,6 +680,7 @@ public sealed class Game
         if (_leftDown && !_painting && !_gateDragging && Vector2.Distance(_mouse, _pressPos) > 4)
         {
             if (_pressPalette || _pressGate >= 0) BeginGateDrag();
+            else if (_pressPalIn || _pressPalOut || _pressTerm is not null) BeginTermDrag();
             else BeginPaint();
         }
         if (_painting) PaintTo(TileAt(_mouse));
@@ -787,6 +847,70 @@ public sealed class Game
         Changed();
     }
 
+    void BeginTermDrag()
+    {
+        if (_pressTerm is { } t)
+        {
+            (_dragOut, _dragTerm) = t;
+            var (px, py, _) = _tiles.PinCell(TermPin(t.Out, t.I));
+            _termGrab = (px - _pressTile.X, py - _pressTile.Y);
+        }
+        else
+        {
+            _dragOut = _pressPalOut;
+            _dragTerm = -1;
+            if (_tiles.FreeTerminalSlot(_dragOut) < 0)
+                GrowTerminals(_dragOut ? _c.Inputs.Length : Math.Max(4, _c.Inputs.Length * 2),
+                    _dragOut ? Math.Max(4, _c.OutputDrivers.Length * 2) : _c.OutputDrivers.Length);
+            // hold a new box by its middle: the pin cell is three cells towards the wiring side
+            _termGrab = (_dragOut ? -3 : 3, 0);
+        }
+        _termDragging = true;
+    }
+
+    /// <summary>Where the dragged terminal's pin cell would go, and whether it fits there.</summary>
+    ((int X, int Y) Pin, bool Ok) TermDropTarget()
+    {
+        var t = TileAt(_mouse);
+        var pin = (X: t.X + _termGrab.X, Y: t.Y + _termGrab.Y);
+        int i = _dragTerm >= 0 ? _dragTerm : _tiles.FreeTerminalSlot(_dragOut);
+        bool ok = i >= 0 && _tiles.CanPlaceTerminal(_dragOut, i, pin.X, pin.Y, _c.Inputs.Length, _c.OutputDrivers.Length);
+        return (pin, ok);
+    }
+
+    bool OverPalette(Vector2 m) => _palette.Contains(m) || _paletteIn.Contains(m) || _paletteOut.Contains(m);
+
+    void DropTerm()
+    {
+        _termDragging = false;
+        if (_dragTerm >= 0 && OverPalette(_mouse))
+        {
+            PushUndo();
+            RemoveTerminal(_dragOut, _dragTerm);
+            Changed();
+            return;
+        }
+        var (pin, ok) = TermDropTarget();
+        if (!ok)
+        {
+            if (_board.Contains(_mouse) && !OverPalette(_mouse))
+                Toast("A terminal needs room for its box, clear of gates, other terminals and pins", Theme.Warn);
+            return;
+        }
+        int i = _dragTerm >= 0 ? _dragTerm : _tiles.FreeTerminalSlot(_dragOut);
+        if (_dragTerm >= 0 && _tiles.PinCell(TermPin(_dragOut, i)) is var (px, py, _) && (px, py) == pin) return;
+        PushUndo();
+        _tiles.PlaceTerminal(_dragOut, i, pin.X, pin.Y);
+        Changed();
+    }
+
+    /// <summary>Takes a terminal off the board; an input's value goes back to 0.</summary>
+    void RemoveTerminal(bool output, int i)
+    {
+        _tiles.RemoveTerminal(output, i);
+        if (!output) _c.Inputs[i] = false;
+    }
+
     /// <summary>Takes a gate off the board and forgets its fixed values, so its slot comes back fresh.</summary>
     void RemoveGate(int g)
     {
@@ -836,6 +960,11 @@ public sealed class Game
             DropGate();
             return;
         }
+        if (_termDragging)
+        {
+            DropTerm();
+            return;
+        }
 
         // a click without dragging
         if (_press.Kind == PinKind.GateIn && _c.Gates[_press.Index].Drivers[_press.Pin].IsNone)
@@ -848,6 +977,11 @@ public sealed class Game
         else if (_press.Kind == PinKind.LevelIn)
         {
             _c.Inputs[_press.Index] = !_c.Inputs[_press.Index];
+            _selectedRow = -1;
+        }
+        else if (_pressTerm is { Out: false } input)
+        {
+            _c.Inputs[input.I] = !_c.Inputs[input.I];
             _selectedRow = -1;
         }
         else if (_press.Kind == PinKind.None && _tiles.Paintable(_pressTile.X, _pressTile.Y))
@@ -895,7 +1029,7 @@ public sealed class Game
             case Key.R: ResetSim(); break;
             case Key.Home when _tiles.Infinite: RecenterCamera(); break;
             case Key.Escape:
-                if (_painting) CancelPaint(); else if (_gateDragging) _gateDragging = _leftDown = false;
+                if (_painting) CancelPaint(); else if (_gateDragging || _termDragging) _gateDragging = _termDragging = _leftDown = false;
                 else _showLevels = !_showLevels;
                 break;
             case Key.L: _showLevels = !_showLevels; break;
@@ -966,16 +1100,70 @@ public sealed class Game
             _b.RectOutline(_gx + hover.X * _t, _gy + hover.Y * _t, _t, _t, 1.5f, Theme.Accent.WithAlpha(0.6f));
 
         for (int g = 0; g < _c.Gates.Length; g++)
-            if (_tiles.IsPlaced(g)) DrawGate(g);        for (int i = 0; i < lv.Inputs.Length; i++) DrawInputTerminal(i);
+            if (_tiles.IsPlaced(g)) DrawGate(g);
+        for (int i = 0; i < _c.Inputs.Length; i++)
+            if (_tiles.IsTerminalPlaced(false, i)) DrawInputTerminal(i);
         int match = MatchingRow();
-        for (int o = 0; o < lv.Outputs.Length; o++) DrawOutputTerminal(o, match);
+        for (int o = 0; o < _c.OutputDrivers.Length; o++)
+            if (_tiles.IsTerminalPlaced(true, o)) DrawOutputTerminal(o, match);
 
-        var hoverPin = _showLevels || _gateDragging ? PinRef.None : HitPin(_mouse);
+        var hoverPin = _showLevels || _gateDragging || _termDragging ? PinRef.None : HitPin(_mouse);
         foreach (var p in AllPins())
             DrawPin(PinPos(p), PinValue(p), IsDriven(p), p == hoverPin);
 
         DrawPalette();
+        if (_tiles.FreeTerminals)
+        {
+            DrawTermPalette(_paletteIn, false);
+            DrawTermPalette(_paletteOut, true);
+        }
         if (_gateDragging) DrawGateGhost();
+        if (_termDragging) DrawTermGhost();
+    }
+
+    /// <summary>ADD INPUT / ADD OUTPUT: drag from it to place a terminal; drop a terminal on it to remove one.</summary>
+    void DrawTermPalette(RectF r, bool output)
+    {
+        bool hover = r.Contains(_mouse) && !_showLevels && !_painting;
+        bool dropRemoves = hover && ((_termDragging && _dragTerm >= 0) || (_gateDragging && _dragGate >= 0));
+        _b.RoundRect(r.X, r.Y, r.W, r.H, 6, dropRemoves ? Theme.Fail.WithAlpha(0.25f) : hover ? Theme.ButtonHi : Theme.Panel);
+        _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 1.5f, dropRemoves ? Theme.Fail : Theme.PanelEdge);
+
+        // a little terminal box with its pin on the wiring side
+        float bw = 26, bh = 16, ix = r.X + 10, iy = r.Y + (r.H - bh) / 2;
+        _b.RoundRect(ix, iy, bw, bh, 3, Theme.Panel);
+        _b.RoundRectOutline(ix, iy, bw, bh, 3, 1.5f, output ? Theme.Warn : Theme.Accent);
+        _b.Circle(output ? ix : ix + bw, iy + bh / 2, 2.5f, Theme.PinOff);
+
+        float tx = ix + bw + 10;
+        if (dropRemoves)
+        {
+            _b.Text("REMOVE", tx, r.Y + r.H / 2 - 7, 2, Theme.Fail);
+            return;
+        }
+        _b.Text(output ? "ADD OUTPUT" : "ADD INPUT", tx, r.Y + 7, 2, Theme.Text);
+        _b.Text($"{_tiles.PlacedTerminals(output)} PLACED", tx, r.Y + r.H - 17, 2, Theme.Dim2);
+    }
+
+    /// <summary>Outline of where the dragged terminal would land, coloured like the gate ghost.</summary>
+    void DrawTermGhost()
+    {
+        if (OverPalette(_mouse)) return;
+        var (pin, ok) = TermDropTarget();
+        var (bx, by, bw, bh) = TileBoard.TerminalBox(_dragOut, pin.X, pin.Y);
+        int wires = 0;
+        for (int y = by; y < by + bh; y++)
+            for (int x = bx; x < bx + bw; x++)
+                if (_tiles.Conductive(x, y)) wires++;
+        var col = !ok ? Theme.Fail : wires > 0 ? Theme.Warn : Theme.Accent;
+        float x0 = _gx + bx * _t, y0 = _gy + by * _t;
+        _b.RoundRect(x0, y0, bw * _t, bh * _t, 6, col.WithAlpha(0.18f));
+        _b.RoundRectOutline(x0, y0, bw * _t, bh * _t, 6, 2, col);
+        if (_dragTerm >= 0)
+        {
+            var r = _dragOut ? OutTerm(_dragTerm) : InTerm(_dragTerm);
+            _b.Rect(r.X, r.Y, r.W, r.H, Theme.Board.WithAlpha(0.6f));
+        }
     }
 
     /// <summary>The gate source in the board's top-left corner: drag from it to add a gate.</summary>
@@ -1017,7 +1205,7 @@ public sealed class Game
     /// <summary>Outline of where the dragged gate would land: accent if it fits, amber if it will clear wires, red if it doesn't fit.</summary>
     void DrawGateGhost()
     {
-        if (_palette.Contains(_mouse)) return;
+        if (OverPalette(_mouse)) return;
         var (pos, ok) = DropTarget();
         float x = _gx + pos.X * _t, y = _gy + pos.Y * _t, s = TileBoard.Body * _t;
         var col = !ok ? Theme.Fail : _tiles.WiresUnder(pos.X, pos.Y) > 0 ? Theme.Warn : Theme.Accent;
@@ -1121,7 +1309,7 @@ public sealed class Game
         bool hover = r.Contains(_mouse) && !_painting && !_showLevels;
         _b.RoundRect(r.X, r.Y, r.W, r.H, 6, hover ? Theme.ButtonHi : Theme.Panel);
         _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 2, on ? Theme.On : Theme.PanelEdge);
-        _b.Text(Level.Inputs[i], r.X + 5 * _ts, r.Center.Y - 3.5f * _ts, _ts, Theme.Accent);
+        _b.Text(InName(i), r.X + 5 * _ts, r.Center.Y - 3.5f * _ts, _ts, Theme.Accent);
         string v = on ? "1" : "0";
         _b.Text(v, r.Right - 13 * _ts, r.Center.Y - 3.5f * _ts, _ts, on ? Theme.On : Theme.Dim);
     }
@@ -1130,12 +1318,12 @@ public sealed class Game
     {
         var r = OutTerm(o);
         bool value = _c.OutputValue(o);
-        bool? want = matchRow >= 0 && matchRow < Level.Tests.Count ? Level.Tests[matchRow].Out[o] : null;
+        bool? want = matchRow >= 0 && matchRow < Level.Tests.Count && o < Level.Tests[matchRow].Out.Length ? Level.Tests[matchRow].Out[o] : null;
         var edge = want is null ? (value ? Theme.On : Theme.PanelEdge) : (want == value ? Theme.Pass : Theme.Fail);
         _b.RoundRect(r.X, r.Y, r.W, r.H, 6, Theme.Panel);
         _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 2, edge);
         _b.Text(value ? "1" : "0", r.X + 7 * _ts, r.Center.Y - 3.5f * _ts, _ts, value ? Theme.On : Theme.Dim);
-        string name = Level.Outputs[o];
+        string name = OutName(o);
         _b.Text(name, r.Right - 5 * _ts - Batch2D.TextWidth(name, _ts), r.Center.Y - 3.5f * _ts, _ts, Theme.Warn);
         if (want is { } w)
             _b.Text("WANT " + (w ? "1" : "0"), r.X, r.Bottom + 4, 1.5f, w == value ? Theme.Pass : Theme.Fail);
@@ -1363,6 +1551,12 @@ public sealed class Game
             return _dragGate >= 0
                 ? "Moving a gate. Wires under the drop spot are cleared (amber outline). Drop on ADD GATE to remove it. Esc cancels."
                 : "Drop the gate on the grid. Wires under it are cleared (amber outline). Esc cancels.";
+        if (_termDragging)
+            return _dragTerm >= 0
+                ? "Moving a terminal. Wires under its box are cleared (amber outline). Drop on the palette to remove it. Esc cancels."
+                : $"Drop the {(_dragOut ? "output" : "input")} on the grid; its pin faces {(_dragOut ? "left" : "right")}. Esc cancels.";
+        if (_paletteIn.Contains(_mouse) || _paletteOut.Contains(_mouse))
+            return "Drag an input or output onto the grid. Right-click one to remove it.";
         if (_palette.Contains(_mouse))
             return _tiles.FreeSlot() >= 0 || Level.UnlimitedGates
                 ? "Drag a gate onto the grid. Right-click a gate to remove it."
@@ -1378,10 +1572,15 @@ public sealed class Game
             case PinKind.GateOut:
                 return "Gate output. Drag from here to paint a wire. Right-click disconnects.";
             case PinKind.LevelIn:
-                return $"Input {Level.Inputs[p.Index]} = {(_c.Inputs[p.Index] ? 1 : 0)}. Click to toggle, drag to paint a wire.";
+                return $"Input {InName(p.Index)} = {(_c.Inputs[p.Index] ? 1 : 0)}. Click to toggle, drag to paint a wire.";
             case PinKind.LevelOut:
-                return $"Output {Level.Outputs[p.Index]}. Paint a wire to it from a gate output.";
+                return $"Output {OutName(p.Index)}. Paint a wire to it from a gate output.";
         }
+
+        if (TerminalAt(_mouse) is { } term)
+            return term.Out
+                ? $"Output {OutName(term.I)} = {(_c.OutputValue(term.I) ? 1 : 0)}. Drag to move it, right-click to remove it."
+                : $"Input {InName(term.I)} = {(_c.Inputs[term.I] ? 1 : 0)}. Click to toggle, drag to move, right-click to remove.";
 
         int g = GateAt(_mouse);
         if (g >= 0)
