@@ -805,8 +805,6 @@ public sealed class Game
         Button(tr, title, () => _showLevels = true);
         x += 306;
         Button(new RectF(x, 12, 40, 32), ">", NextLevel, enabled: _li < _levels.Count - 1);
-        x += 56;
-        Button(new RectF(x, 12, 120, 32), "SANDBOX", () => SwitchTo(-1), selected: Level.Sandbox, enabled: !Level.Sandbox);
 
         float rx = _W - 16;
         if (!Level.Sandbox)
