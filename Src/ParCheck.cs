@@ -17,7 +17,8 @@ static partial class SelfTest
             {
                 if (only is not null && only != "all" && level.Id != only) continue;
                 var sw = Stopwatch.StartNew();
-                string verdict = level.Sequential
+                string verdict = level.Blocks.Count > 0 ? "skipped (ROMs and screens aren't modelled)"
+                    : level.Sequential
                     ? SequentialCheck(level, wired, seconds)
                     : CombinationalCheck(level, wired, seconds);
                 Console.WriteLine($"{level.Id,-8} par {level.Par}: {verdict}  ({sw.Elapsed.TotalSeconds:F1}s)");

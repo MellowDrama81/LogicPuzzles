@@ -3,6 +3,18 @@ using System.Text.Json.Serialization;
 
 namespace Gate.Sim;
 
+/// <summary>A ROM or screen placed by the player: its kind ("rom" or "screen"), size, box top-left world cell and a ROM's contents.</summary>
+public sealed class BlockDto
+{
+    public string Kind { get; set; } = "rom";
+    public int W { get; set; }
+    public int H { get; set; }
+    public int X { get; set; }
+    public int Y { get; set; }
+    /// <summary>A ROM's contents, one '0'/'1' string per row (top row first). Null for a screen.</summary>
+    public List<string>? Bits { get; set; }
+}
+
 /// <summary>Wiring of one circuit, used for saving and for undo.</summary>
 public sealed class CircuitDto
 {
@@ -28,6 +40,8 @@ public sealed class CircuitDto
     public List<int?>? TermOut { get; set; }
     /// <summary>Sandbox 8-segment displays: box top-left world cells as [x0, y0, ...], null pairs for removed ones.</summary>
     public List<int?>? Displays { get; set; }
+    /// <summary>The player's ROMs and screens (a puzzle's locked ones come from the level). Null when there are none.</summary>
+    public List<BlockDto>? Blocks { get; set; }
     /// <summary>For an infinite board: the world cell at the top-left of <see cref="Tiles"/>, and its size.</summary>
     public int TilesX { get; set; }
     public int TilesY { get; set; }

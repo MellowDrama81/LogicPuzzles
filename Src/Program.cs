@@ -71,6 +71,8 @@ static partial class SelfTest
                     "4: A=i0 B=i2 X=g1 Y=g1 Z=1", "o0=g4", "o1=g3", "o2=g0"],
         ["latch"] = ["0: A=i1 W=g0 Y=i0", "o0=g0"],
         ["toggle"] = ["0: A=i0 B=g1 W=1 Y=g0 Z=g0", "1: A=i0 W=g1 Y=g0", "o0=g1"],
+        // NOT C1 and NOT C0 address the screen's column, so column c of the ROM lands in column 3 - c
+        ["mirror"] = ["0: A=i2 W=1", "1: A=i3 W=1", "b0: R1=i0 R0=i1 C1=i2 C0=i3", "b1: R1=i0 R0=i1 C1=g0 C0=g1 D=r0 WE=i4"],
         ["counter"] = ["0: A=i0 B=g1 W=1 Y=g0 Z=g0", "1: A=i0 W=g1 Y=g0", "2: A=g1 B=g3 W=g2 X=g2 Y=1", "3: A=g1 W=g2 Y=g3", "o0=g3", "o1=g1"],
     };
 
@@ -468,6 +470,127 @@ static partial class SelfTest
                 "active gates: only the placed gate is simulated, in copies too");
         }
 
+        // a 2x2 ROM holding XOR, wired on a board: in0 -> column address, in1 -> row address, Q -> the output
+        {
+            var rb = new TileBoard(1, 1, 4, 2, 1, 40, 30);
+            var rc = new Circuit(1, 1, 2, 1);
+            var rom = new MemBlock(BlockKind.Rom, 1, 1);
+            rom.SetRows(["01", "10"]);
+            var in0 = rb.PinCell(new PinRef(PinKind.LevelIn, 0));
+            var in1 = rb.PinCell(new PinRef(PinKind.LevelIn, 1));
+            int bx = 20, by = in1.Y + 2;
+            Check(rb.CanPlaceBlock(-1, BlockKind.Rom, 1, 1, bx, by, 2, 1), "rom: fits on an empty board");
+            int b = rb.AddBlock(rom);
+            rb.PlaceBlock(b, bx, by);
+            Check(!rb.CanPlace(0, bx + 1, by + 1, 2, 1), "rom: a gate can't be placed on it");
+            var row = rb.PinCell(new PinRef(PinKind.BlockIn, b, 0));
+            var col = rb.PinCell(new PinRef(PinKind.BlockIn, b, 1));
+            var q = rb.PinCell(new PinRef(PinKind.BlockOut, b));
+            var lo = rb.PinCell(new PinRef(PinKind.LevelOut, 0));
+            Paint(rb, (in0.X, in0.Y), (col.X, in0.Y), (col.X, col.Y));
+            Paint(rb, (in1.X, in1.Y), (row.X - 2, in1.Y), (row.X - 2, row.Y), (row.X, row.Y));
+            Paint(rb, (q.X, q.Y), (lo.X - 2, q.Y), (lo.X - 2, lo.Y), (lo.X, lo.Y));
+            rb.Compile(rc);
+            bool xor = true;
+            for (int m = 0; m < 4; m++)
+            {
+                rc.Inputs[0] = (m & 1) != 0;
+                rc.Inputs[1] = (m & 2) != 0;
+                rc.ResetState();
+                xor &= rc.Settle(16) && rc.OutputValue(0) == (rc.Inputs[0] ^ rc.Inputs[1]);
+            }
+            Check(xor && rc.Blocks.Length == 1 && rc.OutputDrivers[0] == Node.Rom(0), "rom: reads the bit at (row, column) on the output");
+            rc.Inputs[0] = true; rc.Inputs[1] = false;
+            rc.ResetState();
+            bool before = rc.OutputValue(0);
+            rc.Step();
+            Check(!before && rc.OutputValue(0), "rom: Q follows the address one step later, like a gate");
+            Check(rb.AllPins(2, 1).Count(p => p.Kind == PinKind.BlockIn && p.Index == b) == 2,
+                "rom: read only - its only inputs are its address pins");
+
+            Check(rb.ResizeBlock(b, 2, 1, 2, 1) && rb.Block(b).Mem.Rows().SequenceEqual(["0100", "1000"]),
+                "rom: resizing keeps the bits that still fit");
+        }
+
+        // a screen: while WE is 1 it writes D to the addressed pixel; it has no output, so it can't be read back
+        {
+            var sc = new Circuit(1, 1, 4, 0);
+            var scr = new MemBlock(BlockKind.Screen, 1, 1);   // pins R0, C0, D, WE
+            for (int k = 0; k < 4; k++) scr.Drivers[k] = Node.Input(k);
+            sc.SetBlocks([scr]);
+            sc.Inputs[0] = true; sc.Inputs[1] = false; sc.Inputs[2] = true;   // row 1, column 0, D = 1, WE = 0
+            sc.Step();
+            bool noWrite = !scr.Bits.Any(v => v);
+            sc.Inputs[3] = true;
+            sc.Step();
+            sc.Inputs[3] = false; sc.Inputs[0] = false;
+            sc.Step();
+            Check(noWrite && scr.Rows().SequenceEqual(["00", "10"]), "screen: writes D at the address only while WE is 1");
+            var copy = sc.Clone();
+            copy.ResetState();
+            Check(scr.Bits[2] && !copy.Blocks[0].Bits[2], "screen: a copy simulates apart, and reset clears it");
+            var g = new Circuit(1, 1, 0, 0);
+            g.Gates[0].Fixed[GateCell.W] = true;
+            var s2 = new MemBlock(BlockKind.Screen, 0, 0);
+            s2.Drivers[s2.PinWE] = Node.Gate(0);
+            g.SetBlocks([s2]);
+            Check(g.UsedCount() == 1, "screen: a gate wired only to a screen counts as used");
+
+            var sb = new TileBoard(1, 1, 4, 0, 0, 40, 30);
+            int sbi = sb.AddBlock(new MemBlock(BlockKind.Screen, 3, 2));
+            sb.PlaceBlock(sbi, 10, 10);
+            Check(sb.AllPins(0, 0).All(p => p.Kind != PinKind.BlockOut) && sb.AllPins(0, 0).Count(p => p.Kind == PinKind.BlockIn) == 2 + 3 + 2,
+                "screen: write only - address, D and WE pins, and no output");
+        }
+
+        // a puzzle's blocks are locked; a level row can check what its screen shows
+        {
+            var lv = new Level
+            {
+                Id = "screen-test", Name = "", Description = "", Inputs = ["D"], Outputs = [], Cols = 1, Rows = 1,
+                Blocks = [new LevelBlock(BlockKind.Rom, 1, 0, 4, 4, ["10"]), new LevelBlock(BlockKind.Screen, 0, 0, 14, 4)],
+                Tests = [new TestRow([true], []) { Screens = [["1"]] }, new TestRow([false], []) { Screens = [["0"]] }],
+            };
+            var lb = new TileBoard(1, 1, 4, 1, 0, 30, 20, blocks: lv.Blocks);
+            Check(lb.BlockSlots == 2 && lb.IsBlockPlaced(0) && lb.Block(0).Mem.Rows().SequenceEqual(["10"]) &&
+                  !lb.CanPlaceBlock(0, BlockKind.Rom, 1, 0, 5, 5, 1, 0) && !lb.ResizeBlock(0, 2, 0, 1, 0),
+                "locked: a puzzle's ROM is on the board with its contents, and can't be moved or resized");
+            lb.RemoveBlock(1);
+            lb.Clear();
+            lb.LoadBlocks(null);
+            Check(lb.IsBlockPlaced(0) && lb.IsBlockPlaced(1) && lb.SerializeBlocks() is null,
+                "locked: removing, clearing and loading leave a puzzle's blocks, and saves don't include them");
+            var lc = new Circuit(1, 1, 1, 0);
+            lb.Compile(lc);
+            var screen = lc.Blocks[1];
+            screen.Drivers[screen.PinD] = Node.Input(0);
+            screen.Drivers[screen.PinWE] = Node.Input(0);   // lit by a 1 row; each row of a combinational level starts from a reset
+            Verifier.Run(lc, lv, out int f1);
+            var bad = new Level { Id = lv.Id, Name = "", Description = "", Inputs = lv.Inputs, Outputs = [], Cols = 1, Rows = 1, Blocks = lv.Blocks,
+                Tests = [new TestRow([true], []) { Screens = [["0"]] }] };
+            Verifier.Run(lc, bad, out int f2);
+            Check(f1 == 0 && f2 == 1, "screen rows: a row passes when the screen shows the wanted picture and fails when not");
+            var mirror = Levels.All().First(l => l.Id == "mirror");
+            var straight = Build(mirror, ["b0: R1=i0 R0=i1 C1=i2 C0=i3", "b1: R1=i0 R0=i1 C1=i2 C0=i3 D=r0 WE=i4"]);
+            Verifier.Run(straight, mirror, out int f3);
+            Check(f3 > 0, $"mirror: copying the picture without flipping it fails ({f3} rows wrong)");
+        }
+
+        // saving: the player's ROM (with its bits) and screen come back where they were
+        {
+            var a = new TileBoard(1, 1, 4, 0, 0, 30, 20, infinite: true, freeTerminals: true);
+            var rom = new MemBlock(BlockKind.Rom, 2, 1);
+            rom.SetRows(["1001", "0110"]);
+            a.PlaceBlock(a.AddBlock(rom), 3, 4);
+            a.PlaceBlock(a.AddBlock(new MemBlock(BlockKind.Screen, 4, 3)), 3, 16);
+            var json = System.Text.Json.JsonSerializer.Serialize(a.SerializeBlocks());
+            var back = new TileBoard(1, 1, 4, 0, 0, 30, 20, infinite: true, freeTerminals: true);
+            back.LoadBlocks(System.Text.Json.JsonSerializer.Deserialize<List<BlockDto>>(json));
+            Check(back.BlockSlots == 2 && back.Block(0).Mem.Rows().SequenceEqual(["1001", "0110"]) && back.BlockOrigin(0) == a.BlockOrigin(0) &&
+                  back.Block(1).Mem is { IsRom: false, W: 16, H: 8 } && back.BlockOrigin(1) == a.BlockOrigin(1),
+                "save: ROM contents, sizes and positions round trip");
+        }
+
         Console.WriteLine(failed == 0 ? "Tile tests pass." : $"{failed} tile check(s) failed.");
         return failed == 0 ? 0 : 1;
     }
@@ -491,6 +614,13 @@ static partial class SelfTest
     static Circuit Build(Level level, string[] spec)
     {
         var c = new Circuit(level.Cols, level.Rows, level.Inputs.Length, level.Outputs.Length);
+        // the level's locked ROMs and screens; "b1: D=r0 WE=i4" wires block 1's pins by name
+        c.SetBlocks(level.Blocks.Select(lb =>
+        {
+            var m = new MemBlock(lb.Kind, lb.LogW, lb.LogH);
+            if (lb.Kind == BlockKind.Rom) m.SetRows(lb.Rom);
+            return m;
+        }));
         // "g0|i2" is a wire fed by several sources (wired-OR)
         var orNets = new List<string>();
         Node Parse(string s)
@@ -509,6 +639,17 @@ static partial class SelfTest
                 continue;
             }
             var head = line.Split(':');
+            if (head[0].StartsWith('b'))
+            {
+                var blk = c.Blocks[int.Parse(head[0][1..])];
+                foreach (var token in head[1].Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var kv = token.Split('=');
+                    int pin = Enumerable.Range(0, blk.PinCount).First(k => blk.PinName(k) == kv[0]);
+                    blk.Drivers[pin] = Parse(kv[1]);
+                }
+                continue;
+            }
             var gate = c.Gates[int.Parse(head[0])];
             foreach (var token in head[1].Split(' ', StringSplitOptions.RemoveEmptyEntries))
             {
@@ -548,5 +689,10 @@ static partial class SelfTest
         return report.Mismatches == 0 ? 0 : 1;
     }
 
-    static Node ParseNode(string s) => s[0] == 'g' ? Node.Gate(int.Parse(s[1..])) : Node.Input(int.Parse(s[1..]));
+    static Node ParseNode(string s) => s[0] switch
+    {
+        'g' => Node.Gate(int.Parse(s[1..])),
+        'r' => Node.Rom(int.Parse(s[1..])),   // a ROM's output, by its index among the level's blocks
+        _ => Node.Input(int.Parse(s[1..])),
+    };
 }

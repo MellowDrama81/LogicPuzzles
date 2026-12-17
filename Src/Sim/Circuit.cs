@@ -1,6 +1,6 @@
 namespace Gate.Sim;
 
-public enum NodeKind : byte { None, LevelInput, Gate, Or }
+public enum NodeKind : byte { None, LevelInput, Gate, Or, Rom }
 
 /// <summary>
 /// A signal source: one of the level's input terminals, a gate's output, or a wired-OR net (a wire fed by several
@@ -13,6 +13,85 @@ public readonly record struct Node(NodeKind Kind, int Index)
     public static Node Gate(int i) => new(NodeKind.Gate, i);
     public static Node Input(int i) => new(NodeKind.LevelInput, i);
     public static Node Or(int i) => new(NodeKind.Or, i);
+    public static Node Rom(int i) => new(NodeKind.Rom, i);
+}
+
+public enum BlockKind : byte { Rom, Screen }
+
+/// <summary>
+/// A memory block with a W x H grid of bits, both powers of two, addressed by row and column. Its pins are the row
+/// address (log2 H bits, most significant first), then the column address (log2 W bits, most significant first).
+/// <list type="bullet">
+/// <item>ROM: read only. Its output Q is the bit at (row, column), one step after the address, like a gate. The
+/// circuit can never change its contents, so it can't be used as memory.</item>
+/// <item>Screen: write only. Two more pins, D then WE: on every step WE is 1, the pixel at (row, column) takes D.
+/// It has no output, so the circuit can never read a pixel back, so it can't be used as memory either.</item>
+/// </list>
+/// Unwired pins read 0. Row 0 is the top row, column 0 the left column.
+/// </summary>
+public sealed class MemBlock
+{
+    public const int MaxLog = 6;   // 64 x 64
+    public readonly BlockKind Kind;
+    public readonly int LogW, LogH;
+    public int W => 1 << LogW;
+    public int H => 1 << LogH;
+    /// <summary>ROM: its contents (row-major). Screen: which pixels are lit (simulation state).</summary>
+    public readonly bool[] Bits;
+    public readonly Node[] Drivers;
+    /// <summary>ROM only: the bit last read.</summary>
+    public bool Output;
+    internal bool Next;
+
+    public MemBlock(BlockKind kind, int logW, int logH, bool[]? bits = null)
+    {
+        Kind = kind;
+        LogW = Math.Clamp(logW, 0, MaxLog);
+        LogH = Math.Clamp(logH, 0, MaxLog);
+        Bits = bits is not null && bits.Length == W * H ? bits : new bool[W * H];
+        Drivers = new Node[PinCount];
+    }
+
+    public bool IsRom => Kind == BlockKind.Rom;
+    public int PinCount => LogH + LogW + (IsRom ? 0 : 2);
+    /// <summary>Screen pins: data and write enable.</summary>
+    public int PinD => LogH + LogW;
+    public int PinWE => LogH + LogW + 1;
+
+    public string PinName(int pin) =>
+        pin < LogH ? "R" + (LogH - 1 - pin) : pin < LogH + LogW ? "C" + (LogH + LogW - 1 - pin) : pin == PinD ? "D" : "WE";
+
+    /// <summary>A copy with the same contents, cropped or padded with 0s to the new size (bit (r,c) stays put).</summary>
+    public MemBlock Resized(int logW, int logH)
+    {
+        var b = new MemBlock(Kind, logW, logH);
+        for (int r = 0; r < Math.Min(H, b.H); r++)
+            for (int c = 0; c < Math.Min(W, b.W); c++)
+                b.Bits[r * b.W + c] = Bits[r * W + c];
+        return b;
+    }
+
+    /// <summary>A copy for simulating apart from this one: a screen's pixels are copied, a ROM's contents shared.</summary>
+    public MemBlock CloneState()
+    {
+        var b = new MemBlock(Kind, LogW, LogH, IsRom ? Bits : (bool[])Bits.Clone()) { Output = Output };
+        Array.Copy(Drivers, b.Drivers, Drivers.Length);
+        return b;
+    }
+
+    /// <summary>Contents as one string per row of '0'/'1'.</summary>
+    public string[] Rows() =>
+        Enumerable.Range(0, H).Select(r => new string(Enumerable.Range(0, W).Select(c => Bits[r * W + c] ? '1' : '0').ToArray())).ToArray();
+
+    /// <summary>Sets the contents from rows of '0'/'1' (missing cells are 0).</summary>
+    public void SetRows(IReadOnlyList<string>? rows)
+    {
+        Array.Clear(Bits);
+        if (rows is null) return;
+        for (int r = 0; r < H && r < rows.Count; r++)
+            for (int c = 0; c < W && c < rows[r].Length; c++)
+                Bits[r * W + c] = rows[r][c] == '1';
+    }
 }
 
 /// <summary>
@@ -50,6 +129,9 @@ public sealed class Circuit
     /// </summary>
     public IReadOnlyList<Node[]> OrNets => _orNets;
     Node[][] _orNets = [];
+    /// <summary>ROMs and screens on the board (a ROM's output is <see cref="Node.Rom"/> of its index). Set by the board.</summary>
+    public MemBlock[] Blocks { get; private set; } = [];
+    public void SetBlocks(IEnumerable<MemBlock> blocks) => Blocks = blocks.ToArray();
     public void SetOrNets(IEnumerable<Node[]> nets) => _orNets = nets.ToArray();
     /// <summary>
     /// Indices of the gates that take part in the simulation. Every gate by default; a board where gates are
@@ -105,6 +187,7 @@ public sealed class Circuit
         NodeKind.LevelInput => Inputs[n.Index],
         NodeKind.Gate => Gates[n.Index].Output,
         NodeKind.Or => OrValue(n.Index),
+        NodeKind.Rom => Blocks[n.Index].Output,
         _ => false,
     };
 
@@ -126,7 +209,19 @@ public sealed class Circuit
 
     public static int SelectIndex(bool a, bool b) => (a ? 2 : 0) | (b ? 1 : 0);
 
-    /// <summary>Advances one tick. Returns true if any gate output changed.</summary>
+    /// <summary>The cell a block's address pins point at (row * W + column).</summary>
+    public int Address(MemBlock b)
+    {
+        int row = 0, col = 0;
+        for (int k = 0; k < b.LogH; k++) row = (row << 1) | (Value(b.Drivers[k]) ? 1 : 0);
+        for (int k = 0; k < b.LogW; k++) col = (col << 1) | (Value(b.Drivers[b.LogH + k]) ? 1 : 0);
+        return row * b.W + col;
+    }
+
+    /// <summary>
+    /// Advances one tick. Returns true if anything changed: a gate or ROM output, or a screen pixel. Every gate and
+    /// ROM reads the values from before the tick; a screen writes its pixel from them too.
+    /// </summary>
     public bool Step()
     {
         foreach (int i in _active)
@@ -136,10 +231,24 @@ public sealed class Circuit
             _next[i] = PinValue(i, GateCell.W + sel);
         }
         bool changed = false;
+        foreach (var b in Blocks)
+        {
+            if (b.IsRom) { b.Next = b.Bits[Address(b)]; continue; }
+            if (!Value(b.Drivers[b.PinWE])) continue;
+            int a = Address(b);
+            bool d = Value(b.Drivers[b.PinD]);
+            if (b.Bits[a] != d) { b.Bits[a] = d; changed = true; }
+        }
         foreach (int i in _active)
         {
             if (Gates[i].Output != _next[i]) changed = true;
             Gates[i].Output = _next[i];
+        }
+        foreach (var b in Blocks)
+        {
+            if (!b.IsRom) continue;
+            if (b.Output != b.Next) changed = true;
+            b.Output = b.Next;
         }
         return changed;
     }
@@ -155,6 +264,9 @@ public sealed class Circuit
     public void ResetState()
     {
         foreach (var g in Gates) g.Output = false;
+        foreach (var b in Blocks)
+            if (b.IsRom) b.Output = false;
+            else Array.Clear(b.Bits);
         foreach (int i in _active)
             Gates[i].Selected = SelectIndex(PinValue(i, GateCell.A), PinValue(i, GateCell.B));
     }
@@ -174,6 +286,7 @@ public sealed class Circuit
         Array.Copy(Inputs, c.Inputs, Inputs.Length);
         Array.Copy(OutputDrivers, c.OutputDrivers, OutputDrivers.Length);
         c._orNets = _orNets;   // never changed in place, only replaced
+        c.Blocks = Blocks.Select(b => b.CloneState()).ToArray();
         return c;
     }
 
@@ -187,6 +300,9 @@ public sealed class Circuit
                 if (d == n) return true;
         foreach (var d in OutputDrivers)
             if (d == n) return true;
+        foreach (var b in Blocks)
+            foreach (var d in b.Drivers)
+                if (d == n) return true;
         return false;
     }
 
@@ -235,5 +351,6 @@ public sealed class Circuit
         }
         Array.Clear(OutputDrivers);
         _orNets = [];
+        Blocks = [];
     }
 }

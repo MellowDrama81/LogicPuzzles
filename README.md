@@ -44,6 +44,7 @@ Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 
 
 - **8-segment displays:** a display is a 7-segment digit plus a decimal point, a box `TileBoard.DispW` × `DispH` (9 × 13) cells. Its eight pins are on its top and bottom edges, two cells apart, so displays can stand side by side to make a number of several digits: F A G B along the top (the upper segments: A is the top bar, B and F the upper sides, G the middle bar) and E D C DP along the bottom. In the sandbox, drag one from **ADD DISPLAY**, drag its box to move it, and right-click it or drop it on the palette to remove it; each lit segment shows the wire reaching its pin, and displays are saved by world cell. A puzzle with `Display = true` has exactly eight outputs (A..G, DP) that form a fixed display on the board, two cells in from its right edge and centred vertically (`TileBoard.PuzzleDisplay`): the outputs are its pins above and below it, and its box blocks the cells under it. Its segments are checked like any other outputs; when a test row is selected, segments that differ from it show red and the wanted digit is drawn beside the board. The **DIGIT DISPLAY** puzzle (show B1 B0 as 0-3) uses one.
+- **ROMs and screens:** two memory blocks with a grid of W × H bits, each a power of two from 1 to 64, addressed by row and column. Row address pins (R msb..R0) run down the left side and column address pins (C msb..C0) along the top, two cells apart. A **ROM** is read only: its output Q, on the right, is the bit at the address one step later (like a gate), and nothing in the circuit can change its contents. A **screen** is write only: on every step its WE pin (below, beside D) is 1, the addressed pixel takes D, and it has no output. Neither can be used as cheap memory. In the sandbox, drag one from **ROM** or **SCREEN**, drag its box (a ROM's border) to move it, right-click it or drop it on the palette to remove it; click or drag over a ROM's bits to set them; while hovering a block (or its palette button, for the next one) `[` `]` halve/double its width and `-` `=` its height. Unwired pins read 0. A puzzle can lock blocks on its board with `Level.Blocks` (`LevelBlock`: kind, size, position, ROM contents); they can be wired to but not moved, resized, edited or removed, and a test row's `Screens` gives the picture each screen must show once the row settles. The **MIRROR** puzzle (copy a ROM's 4x4 picture onto a screen, flipped left to right) uses one of each.
 
 ### Copy, paste and blueprints
 
@@ -65,6 +66,7 @@ Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 | Move a gate | Drag its body (wires stay where they are) |
 | Remove a gate | Right-click it, or drag it back onto ADD GATE |
 | Displays (sandbox) | Drag from ADD DISPLAY onto the grid; drag a display to move it; right-click it (or drop it on the palette) to remove it |
+| ROMs and screens (sandbox) | Drag from ROM / SCREEN onto the grid; drag to move (a ROM by its border); click or drag over a ROM's bits to set them; `[` `]` width, `-` `=` height while hovering; right-click to remove |
 | Run tests | `T` / Enter |
 | Undo | Ctrl+Z |
 | Pause / step | Space / `S` |

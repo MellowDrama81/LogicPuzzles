@@ -43,6 +43,7 @@ sealed class TileBoard
     static int InOwner(int i) => -1000 - i;
     static int OutOwner(int o) => -1_000_000 - o;
     static int DispOwner(int d) => -2_000_000 - d;
+    static int BlockOwner(int b) => -3_000_000 - b;
 
     /// <summary>
     /// An 8-segment display (7 segments and a decimal point): a box DispW x DispH cells. Its eight pins are on its
@@ -128,9 +129,16 @@ sealed class TileBoard
     /// as needed. Terminals then occupy cells, so wires can run around them.
     /// </param>
     /// <param name="freeTerminals">Terminals start off the board and the player places them (infinite boards only).</param>
+    /// <param name="blocks">A puzzle's ROMs and screens, locked where the level puts them.</param>
     public TileBoard(int cols, int rows, int gap, int inputs, int outputs, int width = 0, int height = 0, bool infinite = false,
-        bool freeTerminals = false, bool displayOutputs = false)
+        bool freeTerminals = false, bool displayOutputs = false, IReadOnlyList<LevelBlock>? blocks = null)
     {
+        foreach (var lb in blocks ?? [])
+        {
+            var mem = new MemBlock(lb.Kind, lb.LogW, lb.LogH);
+            if (lb.Kind == BlockKind.Rom) mem.SetRows(lb.Rom);
+            _blocks.Add(new BoardBlock { Mem = mem, Pos = (lb.X, lb.Y), Locked = true });
+        }
         FreeTerminals = freeTerminals && infinite;
         DisplayOutputs = displayOutputs && outputs == DispPins && !infinite;
         Cols = cols;
@@ -354,6 +362,162 @@ sealed class TileBoard
         RebuildOwners();
     }
 
+    // ------------------------------------------------------------------ ROMs and screens
+
+    /// <summary>
+    /// A ROM or screen slot: its block and its box's top-left world cell (null when not on the board). Locked
+    /// blocks belong to a puzzle: they can't be moved, resized, edited or removed.
+    /// </summary>
+    public sealed class BoardBlock
+    {
+        public required MemBlock Mem;
+        public (int X, int Y)? Pos;
+        public bool Locked;
+    }
+
+    readonly List<BoardBlock> _blocks = new();
+    public int BlockSlots => _blocks.Count;
+    public BoardBlock Block(int b) => _blocks[b];
+    public bool IsBlockPlaced(int b) => b >= 0 && b < _blocks.Count && _blocks[b].Pos is not null;
+    public int PlacedBlocks(BlockKind kind) => _blocks.Count(b => b.Pos is not null && b.Mem.Kind == kind);
+    /// <summary>Block b's box top-left in array coordinates (check <see cref="IsBlockPlaced"/> first).</summary>
+    public (int X, int Y) BlockOrigin(int b) => (_blocks[b].Pos!.Value.X - OX, _blocks[b].Pos!.Value.Y - OY);
+
+    /// <summary>Cells per bit inside a block's box: one up to 16 bits a side, less beyond, so a box stays at most 18 cells.</summary>
+    public static float BlockScale(int logW, int logH) => Math.Min(1f, 16f / (1 << Math.Max(logW, logH)));
+
+    /// <summary>
+    /// A block's box in cells: its bit grid with a one-cell border, and room for its pins two cells apart (row
+    /// address down the left side, column address along the top, a screen's D and WE along the bottom).
+    /// </summary>
+    public static (int W, int H) BlockBox(int logW, int logH)
+    {
+        float s = BlockScale(logW, logH);
+        int gw = (int)MathF.Ceiling((1 << logW) * s), gh = (int)MathF.Ceiling((1 << logH) * s);
+        return (Math.Max(Math.Max(gw + 2, 2 * logW + 1), 5), Math.Max(Math.Max(gh + 2, 2 * logH + 1), 5));
+    }
+
+    /// <summary>
+    /// Pin k's cell for a block whose box's top-left is (x,y), and the side facing the box. Pins 0..logH-1 are the
+    /// row address (R msb..R0) down the left side, then the column address (C msb..C0) along the top, then a
+    /// screen's D and WE along the bottom. k == -1 is a ROM's output Q, in the middle of its right side.
+    /// </summary>
+    public static (int X, int Y, byte Side) BlockPinCell(int logW, int logH, int x, int y, int k)
+    {
+        var (bw, bh) = BlockBox(logW, logH);
+        if (k < 0) return (x + bw, y + bh / 2, W);
+        if (k < logH) return (x - 1, y + 1 + 2 * k, E);
+        if (k < logH + logW) return (x + 1 + 2 * (k - logH), y - 1, S);
+        return (x + 1 + 2 * (k - logH - logW), y + bh, N);
+    }
+
+    static IEnumerable<(int X, int Y)> BlockPinCells(MemBlock m, int x, int y)
+    {
+        for (int k = m.IsRom ? -1 : 0; k < m.PinCount; k++)
+        {
+            var (px, py, _) = BlockPinCell(m.LogW, m.LogH, x, y, k);
+            yield return (px, py);
+        }
+    }
+
+    /// <summary>
+    /// Whether a block of this kind and size can have its box's top-left at array cell (x,y): the box and its pin
+    /// cells must be on the board, the box clear of gates, terminals, displays, other blocks and every pin cell,
+    /// and its pin cells free. self is the block being moved or resized (-1 for a new one). Wires under the box
+    /// are cleared when it is placed.
+    /// </summary>
+    public bool CanPlaceBlock(int self, BlockKind kind, int logW, int logH, int x, int y, int inputs, int outputs)
+    {
+        if (self >= 0 && _blocks[self].Locked) return false;
+        int me = self >= 0 ? BlockOwner(self) : int.MinValue;
+        var pins = new HashSet<int>();
+        foreach (var p in AllPins(inputs, outputs))
+        {
+            if (p.Kind is PinKind.BlockIn or PinKind.BlockOut && p.Index == self) continue;
+            var (qx, qy, _) = PinCell(p);
+            if (InBounds(qx, qy)) pins.Add(Index(qx, qy));
+        }
+        bool Open(int cx, int cy) => InBounds(cx, cy) && !pins.Contains(Index(cx, cy)) &&
+                                     (_owner[Index(cx, cy)] == Free || _owner[Index(cx, cy)] == me);
+        var (bw, bh) = BlockBox(logW, logH);
+        for (int j = 0; j < bh; j++)
+            for (int i = 0; i < bw; i++)
+                if (!Open(x + i, y + j)) return false;
+        foreach (var (px, py) in BlockPinCells(new MemBlock(kind, logW, logH), x, y))
+            if (!Open(px, py)) return false;
+        return true;
+    }
+
+    /// <summary>Adds a block slot (off the board), reusing a free one. Returns its index.</summary>
+    public int AddBlock(MemBlock mem)
+    {
+        int b = _blocks.FindIndex(s => s.Pos is null && !s.Locked);
+        if (b >= 0) { _blocks[b].Mem = mem; return b; }
+        _blocks.Add(new BoardBlock { Mem = mem });
+        return _blocks.Count - 1;
+    }
+
+    /// <summary>Puts block b's box at array cell (x,y), clearing wire cells under it.</summary>
+    public void PlaceBlock(int b, int x, int y)
+    {
+        _blocks[b].Pos = (x + OX, y + OY);
+        RebuildOwners();
+        var (bw, bh) = BlockBox(_blocks[b].Mem.LogW, _blocks[b].Mem.LogH);
+        for (int j = 0; j < bh; j++)
+            for (int i = 0; i < bw; i++)
+                if (InBounds(x + i, y + j)) Cell[Index(x + i, y + j)] = Empty;
+    }
+
+    public void RemoveBlock(int b)
+    {
+        if (_blocks[b].Locked) return;
+        _blocks[b].Pos = null;
+        RebuildOwners();
+    }
+
+    /// <summary>
+    /// Gives block b a new size, keeping its top-left cell and the bits that still fit. Returns false (and changes
+    /// nothing) if it is locked or the new box or pins don't fit.
+    /// </summary>
+    public bool ResizeBlock(int b, int logW, int logH, int inputs, int outputs)
+    {
+        var s = _blocks[b];
+        if (s.Locked || s.Pos is null || logW < 0 || logH < 0 || logW > MemBlock.MaxLog || logH > MemBlock.MaxLog) return false;
+        var (x, y) = BlockOrigin(b);
+        if (!CanPlaceBlock(b, s.Mem.Kind, logW, logH, x, y, inputs, outputs)) return false;
+        s.Mem = s.Mem.Resized(logW, logH);
+        PlaceBlock(b, x, y);
+        return true;
+    }
+
+    /// <summary>The player's blocks on the board (not a puzzle's locked ones), for saving.</summary>
+    public List<BlockDto>? SerializeBlocks()
+    {
+        var list = _blocks.Where(s => s.Pos is not null && !s.Locked).Select(s => new BlockDto
+        {
+            Kind = s.Mem.IsRom ? "rom" : "screen",
+            W = s.Mem.W, H = s.Mem.H,
+            X = s.Pos!.Value.X, Y = s.Pos!.Value.Y,
+            Bits = s.Mem.IsRom ? s.Mem.Rows().ToList() : null,   // a screen's pixels are simulation state
+        }).ToList();
+        return list.Count == 0 ? null : list;
+    }
+
+    /// <summary>Replaces the player's blocks with saved ones (a puzzle's locked blocks stay). Call before cells.</summary>
+    public void LoadBlocks(List<BlockDto>? data)
+    {
+        _blocks.RemoveAll(s => !s.Locked);
+        foreach (var d in data ?? [])
+        {
+            if (d.W <= 0 || d.H <= 0 || (d.W & (d.W - 1)) != 0 || (d.H & (d.H - 1)) != 0) continue;
+            var mem = new MemBlock(d.Kind == "rom" ? BlockKind.Rom : BlockKind.Screen,
+                System.Numerics.BitOperations.Log2((uint)d.W), System.Numerics.BitOperations.Log2((uint)d.H));
+            if (mem.IsRom) mem.SetRows(d.Bits);
+            _blocks.Add(new BoardBlock { Mem = mem, Pos = (d.X, d.Y) });
+        }
+        RebuildOwners();
+    }
+
     /// <summary>Terminal pin cells in world coordinates as [x0, y0, x1, y1, ...], null pairs for terminals off the board.</summary>
     public List<int?> SerializeTerminals(bool output) =>
         (output ? _outPos : _inPos).SelectMany(p => p is { } q ? new int?[] { q.X, q.Y } : new int?[] { null, null }).ToList();
@@ -442,6 +606,12 @@ sealed class TileBoard
                 if (_dispPos[d] is { } p) BlockRect((p.X - OX, p.Y - OY, DispW, DispH), DispOwner(d));
         }
         if (DisplayOutputs) BlockRect((PuzzleDisplay.X, PuzzleDisplay.Y, DispW, DispH), OutOwner(0));
+        for (int b = 0; b < _blocks.Count; b++)
+            if (_blocks[b].Pos is { } p)
+            {
+                var (bw, bh) = BlockBox(_blocks[b].Mem.LogW, _blocks[b].Mem.LogH);
+                BlockRect((p.X - OX, p.Y - OY, bw, bh), BlockOwner(b));
+            }
         for (int g = 0; g < GatePos.Length; g++)
         {
             if (!IsPlaced(g)) continue;
@@ -734,6 +904,14 @@ sealed class TileBoard
                 return p.Index < _outPos.Length && _outPos[p.Index] is { } o ? (o.X - OX, o.Y - OY, E) : (-1, -1, (byte)0);
             case PinKind.DisplayIn:
                 return p.Index < _dispPos.Length && _dispPos[p.Index] is { } dp ? DisplayPinCell(dp.X - OX, dp.Y - OY, p.Pin) : (-1, -1, (byte)0);
+            case PinKind.BlockIn:
+            case PinKind.BlockOut:
+            {
+                if (!IsBlockPlaced(p.Index)) return (-1, -1, 0);
+                var m = _blocks[p.Index].Mem;
+                var (bx, by) = BlockOrigin(p.Index);
+                return BlockPinCell(m.LogW, m.LogH, bx, by, p.Kind == PinKind.BlockOut ? -1 : p.Pin);
+            }
             default: return (-1, -1, 0);
         }
     }
@@ -753,6 +931,13 @@ sealed class TileBoard
         for (int d = 0; d < _dispPos.Length; d++)
             if (_dispPos[d] is not null)
                 for (int k = 0; k < DispPins; k++) yield return new PinRef(PinKind.DisplayIn, d, k);
+        for (int b = 0; b < _blocks.Count; b++)
+        {
+            if (_blocks[b].Pos is null) continue;
+            var m = _blocks[b].Mem;
+            for (int k = 0; k < m.PinCount; k++) yield return new PinRef(PinKind.BlockIn, b, k);
+            if (m.IsRom) yield return new PinRef(PinKind.BlockOut, b);
+        }
     }
 
     /// <summary>Sides of cell (x,y) whose neighbour is conductive.</summary>
@@ -787,6 +972,7 @@ sealed class TileBoard
             _dispPos = [];
             UpdateTerminalRows();
         }
+        _blocks.RemoveAll(s => !s.Locked);
         RebuildOwners();
     }
 
@@ -857,6 +1043,12 @@ sealed class TileBoard
         for (int i = 0; i < c.Inputs.Length; i++)
             if (PinNet(new PinRef(PinKind.LevelIn, i)) is { } root)
                 Net(root).Drivers.Add(Node.Input(i));
+        // the circuit simulates the placed blocks; a ROM's output is Node.Rom(its index among them)
+        var placed = Enumerable.Range(0, _blocks.Count).Where(IsBlockPlaced).ToArray();
+        c.SetBlocks(placed.Select(b => _blocks[b].Mem));
+        for (int k = 0; k < placed.Length; k++)
+            if (_blocks[placed[k]].Mem.IsRom && PinNet(new PinRef(PinKind.BlockOut, placed[k])) is { } root)
+                Net(root).Drivers.Add(Node.Rom(k));
 
         var orNets = new List<Node[]>();
         foreach (var n in _nets.Values)
@@ -878,6 +1070,11 @@ sealed class TileBoard
                 c.Gates[g].Drivers[p] = DriverFor(new PinRef(PinKind.GateIn, g, p));
         for (int o = 0; o < c.OutputDrivers.Length; o++)
             c.OutputDrivers[o] = DriverFor(new PinRef(PinKind.LevelOut, o));
+        foreach (int b in placed)
+        {
+            var m = _blocks[b].Mem;
+            for (int k = 0; k < m.PinCount; k++) m.Drivers[k] = DriverFor(new PinRef(PinKind.BlockIn, b, k));
+        }
         DisplayDrivers = Enumerable.Range(0, _dispPos.Length)
             .Select(d => Enumerable.Range(0, DispPins).Select(k => DriverFor(new PinRef(PinKind.DisplayIn, d, k))).ToArray()).ToArray();
 
@@ -926,6 +1123,12 @@ sealed class TileBoard
             if (gx >= 0) Add(gx - 1, gy - 1, gx + Body, gy + Body);
         foreach (var p in _dispPos)
             if (p is { } q) Add(q.X - OX, q.Y - OY - 1, q.X - OX + DispW - 1, q.Y - OY + DispH);
+        foreach (var blk in _blocks)
+            if (blk.Pos is { } q)
+            {
+                var (bw, bh) = BlockBox(blk.Mem.LogW, blk.Mem.LogH);
+                Add(q.X - OX - 1, q.Y - OY - 1, q.X - OX + bw, q.Y - OY + bh);
+            }
         for (int y = 0; y < Height; y++)
             for (int x = 0; x < Width; x++)
                 if (Cell[y * Width + x] != Empty) Add(x, y, x, y);

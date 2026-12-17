@@ -14,14 +14,14 @@ public readonly record struct RectF(float X, float Y, float W, float H)
     public bool Contains(Vector2 p) => p.X >= X && p.X < X + W && p.Y >= Y && p.Y < Y + H;
 }
 
-enum PinKind { None, GateIn, GateOut, LevelIn, LevelOut, DisplayIn }
+enum PinKind { None, GateIn, GateOut, LevelIn, LevelOut, DisplayIn, BlockIn, BlockOut }
 
 /// <summary>A connection point on the board. Sources drive wires (gate outputs, level inputs); sinks receive them.</summary>
 readonly record struct PinRef(PinKind Kind, int Index, int Pin = 0)
 {
     public static readonly PinRef None = new(PinKind.None, 0);
-    public bool IsSource => Kind is PinKind.GateOut or PinKind.LevelIn;
-    public bool IsSink => Kind is PinKind.GateIn or PinKind.LevelOut or PinKind.DisplayIn;
+    public bool IsSource => Kind is PinKind.GateOut or PinKind.LevelIn or PinKind.BlockOut;
+    public bool IsSink => Kind is PinKind.GateIn or PinKind.LevelOut or PinKind.DisplayIn or PinKind.BlockIn;
     public Node AsNode => Kind == PinKind.GateOut ? Node.Gate(Index) : Node.Input(Index);
 }
 
@@ -121,6 +121,14 @@ public sealed class Game
     bool _pressPalDisp, _dispDragging, _dispNew;
     int _pressDisp = -1, _dragDisp = -1;     // display box under the press; display being dragged (a fresh slot when _dispNew)
     (int X, int Y) _dispGrab;                // grabbed cell relative to the display box's top-left cell
+    RectF _paletteRom, _paletteScreen;       // ADD ROM / ADD SCREEN, in the sandbox
+    bool _pressPalRom, _pressPalScreen, _blockDragging, _blockNew;
+    int _pressBlock = -1, _dragBlock = -1;   // block whose box (a ROM's border) is under the press; block being moved
+    BlockKind _newKind;                      // what a drag from the palette places
+    readonly int[] _newLogW = [3, 3], _newLogH = [3, 3];   // size of the next ROM / screen from the palette, as log2
+    (int X, int Y) _blockGrab;               // grabbed cell relative to the block box's top-left cell
+    int _romPaint = -1;                      // ROM whose bits the press is setting, and the value it sets them to
+    bool _romPaintValue;
     int _pressGate = -1, _dragGate = -1;      // gate under the press; gate being moved (-1 = a new one)
     (int X, int Y) _grab;                      // grabbed cell relative to the gate body's top-left cell
 
@@ -235,7 +243,7 @@ public sealed class Game
         _showLevels = _showBlueprints = _showSaves = false;
         var lv = Level;
         _c = new Circuit(lv.Cols, lv.Rows, lv.Inputs.Length, lv.Outputs.Length);
-        _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height, lv.Infinite, lv.FreeTerminals, lv.Display);
+        _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height, lv.Infinite, lv.FreeTerminals, lv.Display, lv.Blocks);
         if (_save.Circuits.TryGetValue(lv.Id, out var dto))
         {
             EnsureSlotsFor(dto);
@@ -251,7 +259,8 @@ public sealed class Game
         _selectedRow = -1;
         _scroll = 0;
         _steps = 0;
-        _painting = _leftDown = _rightDown = _gateDragging = _termDragging = _dispDragging = _panning = false;
+        _painting = _leftDown = _rightDown = _gateDragging = _termDragging = _dispDragging = _blockDragging = _panning = false;
+        _romPaint = -1;
         _hasSel = _selecting = false;
         _pasting = null;
         RecenterCamera();
@@ -262,6 +271,7 @@ public sealed class Game
     CircuitDto Snapshot()
     {
         var dto = CircuitDto.From(_c);
+        dto.Blocks = _tiles.SerializeBlocks();
         if (_tiles.FreeTerminals)
         {
             dto.TermIn = _tiles.SerializeTerminals(false);
@@ -346,6 +356,7 @@ public sealed class Game
             else _tiles.LoadTerminals(dto.TermIn, dto.TermOut);
             _tiles.LoadDisplays(dto.Displays);
         }
+        _tiles.LoadBlocks(dto.Blocks);
         if (dto.GatePos is null && dto.Tiles is not null) _tiles.PlaceDefaultGrid();
         else _tiles.LoadGates(dto.GatePos, _c.Inputs.Length, _c.OutputDrivers.Length);
         _tiles.Load(dto.Tiles);
@@ -364,8 +375,14 @@ public sealed class Game
 
     void Changed()
     {
-        _version++;
         Recompile();
+        ContentChanged();
+    }
+
+    /// <summary>Something changed that doesn't touch the wiring (a ROM's contents): forget test results.</summary>
+    void ContentChanged()
+    {
+        _version++;
         Array.Clear(_results);
         _seqOut = null;
         _solvedNow = false;
@@ -620,7 +637,7 @@ public sealed class Game
 
         // grow the board to cover the view (plus a margin), but never in the middle of a stroke or drag:
         // growing to the left or up shifts every array coordinate the input code may be holding
-        if (_leftDown || _rightDown || _painting || _gateDragging || _termDragging || _dispDragging || _board.W <= 0) return;
+        if (_leftDown || _rightDown || _painting || _gateDragging || _termDragging || _dispDragging || _blockDragging || _romPaint >= 0 || _board.W <= 0) return;
         int pad = _pasting is { } bp ? Math.Max(bp.W, bp.H) : 0;   // room for a paste ghost at the edge of the view
         int margin = 6 + pad;
         float halfW = _board.W / 2 / _zoom, halfH = _board.H / 2 / _zoom;
@@ -646,7 +663,7 @@ public sealed class Game
         _board = new RectF(0, TopH, _W - SideW, _H - TopH - BottomH);
         _side = new RectF(_W - SideW, TopH, SideW, _H - TopH - BottomH);
         _palette = new RectF(_board.X + 14, _board.Y + 10, 190, PaletteH - 16);
-        _paletteIn = _paletteOut = _paletteDisp = default;
+        _paletteIn = _paletteOut = _paletteDisp = _paletteRom = _paletteScreen = default;
         _bpButton = new RectF(_board.Right - 14 - 180, _palette.Y, 180, _palette.H);
         if (Level.FreeTerminals)
         {
@@ -655,6 +672,10 @@ public sealed class Game
             _paletteIn = new RectF(_palette.Right + 10, _palette.Y, W("ADD INPUT"), _palette.H);
             _paletteOut = new RectF(_paletteIn.Right + 10, _palette.Y, W("ADD OUTPUT"), _palette.H);
             _paletteDisp = new RectF(_paletteOut.Right + 10, _palette.Y, W("ADD DISPLAY"), _palette.H);
+            // ROM and SCREEN: a small icon, the name and the size the next one will have
+            float WB(string label) => 40 + MathF.Max(Batch2D.TextWidth(label, 2), Batch2D.TextWidth("64X64", 2));
+            _paletteRom = new RectF(_paletteDisp.Right + 10, _palette.Y, WB("ROM"), _palette.H);
+            _paletteScreen = new RectF(_paletteRom.Right + 10, _palette.Y, WB("SCREEN"), _palette.H);
         }
         if (_tiles.Infinite)
         {
@@ -751,6 +772,54 @@ public sealed class Game
 
     bool DisplaySegment(int d, int k) => d < _tiles.DisplayDrivers.Length && _c.Value(_tiles.DisplayDrivers[d][k]);
 
+    /// <summary>A ROM's or screen's box on screen.</summary>
+    RectF BlockRect(int b)
+    {
+        var (x, y) = _tiles.BlockOrigin(b);
+        var m = _tiles.Block(b).Mem;
+        var (bw, bh) = TileBoard.BlockBox(m.LogW, m.LogH);
+        return new RectF(_gx + x * _t, _gy + y * _t, bw * _t, bh * _t);
+    }
+
+    /// <summary>The bit grid inside a block's box, centred.</summary>
+    RectF BlockGrid(int b)
+    {
+        var r = BlockRect(b);
+        var m = _tiles.Block(b).Mem;
+        float s = TileBoard.BlockScale(m.LogW, m.LogH) * _t, w = m.W * s, h = m.H * s;
+        return new RectF(r.X + (r.W - w) / 2, r.Y + (r.H - h) / 2, w, h);
+    }
+
+    int BlockAt(Vector2 m)
+    {
+        for (int b = 0; b < _tiles.BlockSlots; b++)
+            if (_tiles.IsBlockPlaced(b) && BlockRect(b).Contains(m)) return b;
+        return -1;
+    }
+
+    /// <summary>The bit of an editable (sandbox) ROM under the mouse: the ROM and the bit's index, or null.</summary>
+    (int B, int Bit)? RomBitAt(Vector2 m)
+    {
+        int b = BlockAt(m);
+        if (b < 0 || _tiles.Block(b) is not { Locked: false, Mem.IsRom: true } blk) return null;
+        var g = BlockGrid(b);
+        if (!g.Contains(m)) return null;
+        int col = Math.Clamp((int)((m.X - g.X) / g.W * blk.Mem.W), 0, blk.Mem.W - 1);
+        int row = Math.Clamp((int)((m.Y - g.Y) / g.H * blk.Mem.H), 0, blk.Mem.H - 1);
+        return (b, row * blk.Mem.W + col);
+    }
+
+    /// <summary>Which of the level's screens block b is (counting screens in slot order), for its test expectations.</summary>
+    int ScreenNumber(int b)
+    {
+        int n = 0;
+        for (int k = 0; k < b; k++)
+            if (_tiles.IsBlockPlaced(k) && !_tiles.Block(k).Mem.IsRom) n++;
+        return n;
+    }
+
+    static string BlockName(MemBlock m) => $"{m.W}x{m.H} {(m.IsRom ? "ROM" : "screen")}";
+
     IEnumerable<PinRef> AllPins() => _tiles.AllPins(_c.Inputs.Length, _c.OutputDrivers.Length);
 
     PinRef HitPin(Vector2 m)
@@ -800,6 +869,7 @@ public sealed class Game
         PinKind.GateIn => !_c.Gates[p.Index].Drivers[p.Pin].IsNone,
         PinKind.LevelOut => !_c.OutputDrivers[p.Index].IsNone,
         PinKind.DisplayIn => !_tiles.DisplayDrivers[p.Index][p.Pin].IsNone,
+        PinKind.BlockIn => !_tiles.Block(p.Index).Mem.Drivers[p.Pin].IsNone,
         _ => true,
     };
 
@@ -810,6 +880,8 @@ public sealed class Game
         PinKind.LevelIn => _c.Inputs[p.Index],
         PinKind.LevelOut => _c.OutputValue(p.Index),
         PinKind.DisplayIn => DisplaySegment(p.Index, p.Pin),
+        PinKind.BlockIn => _c.Value(_tiles.Block(p.Index).Mem.Drivers[p.Pin]),
+        PinKind.BlockOut => _tiles.Block(p.Index).Mem.Output,
         _ => false,
     };
 
@@ -892,6 +964,17 @@ public sealed class Game
             }
             _hasSel = false;
 
+            if (_board.Contains(_mouse) && !OverPalette(_mouse) && HitPin(_mouse).Kind == PinKind.None && RomBitAt(_mouse) is var (rb, bit))
+            {
+                // a sandbox ROM's bits: a click flips one, a drag sets every bit it passes to that value
+                PushUndo();
+                var bits = _tiles.Block(rb).Mem.Bits;
+                _romPaint = rb;
+                _romPaintValue = bits[bit] = !bits[bit];
+                ContentChanged();
+                return;
+            }
+
             _press = HitPin(_mouse);
             _pressTile = TileAt(_mouse);
             _pressPos = _mouse;
@@ -902,8 +985,11 @@ public sealed class Game
             _pressTerm = _press.Kind == PinKind.None ? TerminalAt(_mouse) : null;
             _pressPalDisp = _paletteDisp.Contains(_mouse);
             _pressDisp = _press.Kind == PinKind.None ? DisplayAt(_mouse) : -1;
+            _pressPalRom = _paletteRom.Contains(_mouse);
+            _pressPalScreen = _paletteScreen.Contains(_mouse);
+            _pressBlock = _press.Kind == PinKind.None && BlockAt(_mouse) is var blk and >= 0 && !_tiles.Block(blk).Locked ? blk : -1;
             _leftDown = true;
-            _painting = _gateDragging = _termDragging = _dispDragging = false;
+            _painting = _gateDragging = _termDragging = _dispDragging = _blockDragging = false;
         }
         else if (_onMenu) return;
         else if (button == MouseButton.Middle)
@@ -917,7 +1003,8 @@ public sealed class Game
         else if (button == MouseButton.Right)
         {
             if (_painting) { CancelPaint(); return; }
-            if (_gateDragging || _termDragging || _dispDragging) { _gateDragging = _termDragging = _dispDragging = _leftDown = false; return; }
+            if (_gateDragging || _termDragging || _dispDragging || _blockDragging) { _gateDragging = _termDragging = _dispDragging = _blockDragging = _leftDown = false; return; }
+            if (_romPaint >= 0) return;
             if (_naming is not null) return;
             if (_showLevels || _showBlueprints || _showSaves) { _showLevels = _showBlueprints = _showSaves = false; return; }
             if (_pasting is not null) { _pasting = null; return; }
@@ -955,6 +1042,14 @@ public sealed class Game
             Changed();
             return;
         }
+        if (BlockAt(m) is var blk and >= 0)
+        {
+            if (_tiles.Block(blk).Locked) { Toast("This is part of the puzzle: it can't be removed", Theme.Dim2); return; }
+            PushUndo();
+            _tiles.RemoveBlock(blk);
+            Changed();
+            return;
+        }
         int g = GateAt(m);
         if (g >= 0)
         {
@@ -989,10 +1084,20 @@ public sealed class Game
             _panLast = p;
         }
         if (_selecting) _selB = World(TileAt(_mouse));
-        if (_leftDown && !_painting && !_gateDragging && !_termDragging && !_dispDragging && Vector2.Distance(_mouse, _pressPos) > 4)
+        if (_romPaint >= 0)
+        {
+            if (RomBitAt(_mouse) is var (rb, bit) && rb == _romPaint && _tiles.Block(rb).Mem.Bits[bit] != _romPaintValue)
+            {
+                _tiles.Block(rb).Mem.Bits[bit] = _romPaintValue;
+                ContentChanged();
+            }
+            return;
+        }
+        if (_leftDown && !_painting && !_gateDragging && !_termDragging && !_dispDragging && !_blockDragging && Vector2.Distance(_mouse, _pressPos) > 4)
         {
             if (_pressPalette || _pressGate >= 0) BeginGateDrag();
             else if (_pressPalDisp || _pressDisp >= 0) BeginDispDrag();
+            else if (_pressPalRom || _pressPalScreen || _pressBlock >= 0) BeginBlockDrag();
             else if (_pressPalIn || _pressPalOut || _pressTerm is not null) BeginTermDrag();
             else BeginPaint();
         }
@@ -1191,7 +1296,8 @@ public sealed class Game
         return (pin, ok);
     }
 
-    bool OverPalette(Vector2 m) => _palette.Contains(m) || _paletteIn.Contains(m) || _paletteOut.Contains(m) || _paletteDisp.Contains(m);
+    bool OverPalette(Vector2 m) => _palette.Contains(m) || _paletteIn.Contains(m) || _paletteOut.Contains(m) || _paletteDisp.Contains(m) ||
+                                   _paletteRom.Contains(m) || _paletteScreen.Contains(m);
 
     void DropTerm()
     {
@@ -1265,6 +1371,97 @@ public sealed class Game
         Changed();
     }
 
+    void BeginBlockDrag()
+    {
+        _blockNew = _pressBlock < 0;
+        if (_blockNew)
+        {
+            _newKind = _pressPalRom ? BlockKind.Rom : BlockKind.Screen;
+            var (bw, bh) = TileBoard.BlockBox(_newLogW[(int)_newKind], _newLogH[(int)_newKind]);
+            _dragBlock = -1;
+            _blockGrab = (bw / 2, bh / 2);   // hold a new block by its middle
+        }
+        else
+        {
+            _dragBlock = _pressBlock;
+            var (x, y) = _tiles.BlockOrigin(_pressBlock);
+            _blockGrab = (_pressTile.X - x, _pressTile.Y - y);
+        }
+        _blockDragging = true;
+    }
+
+    /// <summary>Kind and size (log2) of the block being dragged.</summary>
+    (BlockKind Kind, int LogW, int LogH) DragBlockShape()
+    {
+        if (_blockNew) return (_newKind, _newLogW[(int)_newKind], _newLogH[(int)_newKind]);
+        var m = _tiles.Block(_dragBlock).Mem;
+        return (m.Kind, m.LogW, m.LogH);
+    }
+
+    /// <summary>Where the dragged block's box would go, and whether it fits there.</summary>
+    ((int X, int Y) Pos, bool Ok) BlockDropTarget()
+    {
+        var t = TileAt(_mouse);
+        var pos = (X: t.X - _blockGrab.X, Y: t.Y - _blockGrab.Y);
+        var (kind, lw, lh) = DragBlockShape();
+        return (pos, _tiles.CanPlaceBlock(_dragBlock, kind, lw, lh, pos.X, pos.Y, _c.Inputs.Length, _c.OutputDrivers.Length));
+    }
+
+    void DropBlock()
+    {
+        _blockDragging = false;
+        if (!_blockNew && OverPalette(_mouse))
+        {
+            PushUndo();
+            _tiles.RemoveBlock(_dragBlock);
+            Changed();
+            return;
+        }
+        var (pos, ok) = BlockDropTarget();
+        if (!ok)
+        {
+            if (_board.Contains(_mouse) && !OverPalette(_mouse))
+                Toast("A ROM or screen needs room for its box and pins, clear of gates, terminals and other pins", Theme.Warn);
+            return;
+        }
+        if (!_blockNew && _tiles.BlockOrigin(_dragBlock) == pos) return;
+        PushUndo();
+        int b = _blockNew ? _tiles.AddBlock(new MemBlock(_newKind, _newLogW[(int)_newKind], _newLogH[(int)_newKind])) : _dragBlock;
+        _tiles.PlaceBlock(b, pos.X, pos.Y);
+        Changed();
+    }
+
+    /// <summary>
+    /// Doubles or halves the width (dw) or height (dh) of the block under the mouse, or of the next one from the
+    /// ROM / SCREEN palette button under it. Sizes go from 1 to 64.
+    /// </summary>
+    void ResizeHovered(int dw, int dh)
+    {
+        if (Overlay || _painting || _blockDragging || _romPaint >= 0) return;
+        foreach (var kind in new[] { BlockKind.Rom, BlockKind.Screen })
+        {
+            if (!(kind == BlockKind.Rom ? _paletteRom : _paletteScreen).Contains(_mouse)) continue;
+            int k = (int)kind;
+            _newLogW[k] = Math.Clamp(_newLogW[k] + dw, 0, MemBlock.MaxLog);
+            _newLogH[k] = Math.Clamp(_newLogH[k] + dh, 0, MemBlock.MaxLog);
+            return;
+        }
+        int b = BlockAt(_mouse);
+        if (b < 0) return;
+        if (_tiles.Block(b).Locked) { Toast("This is part of the puzzle: it can't be resized", Theme.Dim2); return; }
+        var m = _tiles.Block(b).Mem;
+        int lw = m.LogW + dw, lh = m.LogH + dh;
+        if (lw < 0 || lh < 0 || lw > MemBlock.MaxLog || lh > MemBlock.MaxLog) { Toast("Sizes go from 1 to 64", Theme.Dim2); return; }
+        var before = Snapshot();
+        if (!_tiles.ResizeBlock(b, lw, lh, _c.Inputs.Length, _c.OutputDrivers.Length))
+        {
+            Toast("No room to grow it there: its box and pins would hit something", Theme.Warn);
+            return;
+        }
+        _undo.Push(before);
+        Changed();
+    }
+
     /// <summary>Takes a terminal off the board; an input's value goes back to 0.</summary>
     void RemoveTerminal(bool output, int i)
     {
@@ -1314,6 +1511,11 @@ public sealed class Game
             _selB = World(TileAt(_mouse));
             return;
         }
+        if (button == MouseButton.Left && _romPaint >= 0)
+        {
+            _romPaint = -1;
+            return;
+        }
         if (button != MouseButton.Left || !_leftDown) return;
         _leftDown = false;
 
@@ -1335,6 +1537,11 @@ public sealed class Game
         if (_dispDragging)
         {
             DropDisp();
+            return;
+        }
+        if (_blockDragging)
+        {
+            DropBlock();
             return;
         }
 
@@ -1443,7 +1650,7 @@ public sealed class Game
             case Key.R when !ctrl: ResetSim(); break;
             case Key.Home when _tiles.Infinite: RecenterCamera(); break;
             case Key.Escape:
-                if (_painting) CancelPaint(); else if (_gateDragging || _termDragging || _dispDragging) _gateDragging = _termDragging = _dispDragging = _leftDown = false;
+                if (_painting) CancelPaint(); else if (_gateDragging || _termDragging || _dispDragging || _blockDragging) _gateDragging = _termDragging = _dispDragging = _blockDragging = _leftDown = false;
                 else if (_showBlueprints && _confirmDeleteBp is not null) _confirmDeleteBp = null;
                 else if (_showBlueprints) _showBlueprints = false;
                 else if (_confirmDelete is not null) _confirmDelete = null;
@@ -1459,6 +1666,10 @@ public sealed class Game
             case Key.PageDown: if (!_inSandbox && IsUnlocked(_li + 1)) LoadLevel(_li + 1); break;
             case Key.P:
             case Key.PageUp: if (!_inSandbox) LoadLevel(_li - 1); break;
+            case Key.LeftBracket: ResizeHovered(-1, 0); break;
+            case Key.RightBracket: ResizeHovered(1, 0); break;
+            case Key.Minus or Key.KeypadSubtract: ResizeHovered(0, -1); break;
+            case Key.Equal or Key.KeypadAdd: ResizeHovered(0, 1); break;
             case Key.Number1: _speed = 0; break;
             case Key.Number2: _speed = 1; break;
             case Key.Number3: _speed = 2; break;
@@ -1559,8 +1770,11 @@ public sealed class Game
         for (int d = 0; d < _tiles.DisplaySlots; d++)
             if (_tiles.IsDisplayPlaced(d) && !(_dispDragging && !_dispNew && d == _dragDisp && !OverPalette(_mouse)))
                 DrawDisplay(DisplayRect(d), k => DisplaySegment(d, k), null, DisplayAt(_mouse) == d && !Overlay && !_painting);
+        for (int b = 0; b < _tiles.BlockSlots; b++)
+            if (_tiles.IsBlockPlaced(b) && !(_blockDragging && !_blockNew && b == _dragBlock && !OverPalette(_mouse)))
+                DrawBlock(b, match);
 
-        var hoverPin = Overlay || _gateDragging || _termDragging || _dispDragging ? PinRef.None : HitPin(_mouse);
+        var hoverPin = Overlay || _gateDragging || _termDragging || _dispDragging || _blockDragging ? PinRef.None : HitPin(_mouse);
         foreach (var p in AllPins())
             DrawPin(PinPos(p), PinValue(p), IsDriven(p), p == hoverPin);
 
@@ -1570,10 +1784,13 @@ public sealed class Game
             DrawTermPalette(_paletteIn, false);
             DrawTermPalette(_paletteOut, true);
             DrawDisplayPalette(_paletteDisp);
+            DrawBlockPalette(_paletteRom, BlockKind.Rom);
+            DrawBlockPalette(_paletteScreen, BlockKind.Screen);
         }
         if (_gateDragging) DrawGateGhost();
         if (_termDragging) DrawTermGhost();
         if (_dispDragging) DrawDispGhost();
+        if (_blockDragging) DrawBlockGhost();
         DrawSelection();
         if (_pasting is not null && !Overlay && _board.Contains(_mouse)) DrawPasteGhost();
         DrawBlueprintButton();
@@ -1607,7 +1824,7 @@ public sealed class Game
     void DrawDisplayPalette(RectF r)
     {
         bool hover = r.Contains(_mouse) && !Overlay && !_painting;
-        bool dropRemoves = hover && ((_dispDragging && !_dispNew) || (_termDragging && _dragTerm >= 0) || (_gateDragging && _dragGate >= 0));
+        bool dropRemoves = hover && ((_dispDragging && !_dispNew) || (_blockDragging && !_blockNew) || (_termDragging && _dragTerm >= 0) || (_gateDragging && _dragGate >= 0));
         _b.RoundRect(r.X, r.Y, r.W, r.H, 6, dropRemoves ? Theme.Fail.WithAlpha(0.25f) : hover ? Theme.ButtonHi : Theme.Panel);
         _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 1.5f, dropRemoves ? Theme.Fail : Theme.PanelEdge);
         // a little "8."
@@ -1621,6 +1838,103 @@ public sealed class Game
         }
         _b.Text("ADD DISPLAY", tx, r.Y + 7, 2, Theme.Text);
         _b.Text($"{_tiles.PlacedDisplays} PLACED", tx, r.Y + r.H - 17, 2, Theme.Dim2);
+    }
+
+    /// <summary>ADD ROM / ADD SCREEN: drag from it to place one of the size shown ([ ] and - = change it while hovering).</summary>
+    void DrawBlockPalette(RectF r, BlockKind kind)
+    {
+        bool hover = r.Contains(_mouse) && !Overlay && !_painting;
+        bool dropRemoves = hover && ((_blockDragging && !_blockNew) || (_dispDragging && !_dispNew) || (_termDragging && _dragTerm >= 0) || (_gateDragging && _dragGate >= 0));
+        _b.RoundRect(r.X, r.Y, r.W, r.H, 6, dropRemoves ? Theme.Fail.WithAlpha(0.25f) : hover ? Theme.ButtonHi : Theme.Panel);
+        _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 1.5f, dropRemoves ? Theme.Fail : Theme.PanelEdge);
+        // a little 3x3 grid of bits
+        float cs = 6, ix = r.X + 9, iy = r.Y + (r.H - 3 * cs) / 2;
+        for (int j = 0; j < 3; j++)
+            for (int i = 0; i < 3; i++)
+                _b.Rect(ix + i * cs + 0.5f, iy + j * cs + 0.5f, cs - 1, cs - 1,
+                    (i + 2 * j) % 3 == 0 ? (kind == BlockKind.Rom ? Theme.Accent : Theme.On) : Theme.WireOff);
+        float tx = r.X + 34;
+        if (dropRemoves)
+        {
+            _b.Text("REMOVE", tx, r.Y + r.H / 2 - 7, 2, Theme.Fail);
+            return;
+        }
+        int k = (int)kind;
+        _b.Text(kind == BlockKind.Rom ? "ROM" : "SCREEN", tx, r.Y + 7, 2, Theme.Text);
+        _b.Text($"{1 << _newLogW[k]}X{1 << _newLogH[k]}", tx, r.Y + r.H - 17, 2, Theme.Dim2);
+    }
+
+    /// <summary>Outline of where the dragged block would land, coloured like the gate ghost.</summary>
+    void DrawBlockGhost()
+    {
+        if (OverPalette(_mouse)) return;
+        var (pos, ok) = BlockDropTarget();
+        var (_, lw, lh) = DragBlockShape();
+        var (bw, bh) = TileBoard.BlockBox(lw, lh);
+        int wires = 0;
+        for (int y = pos.Y; y < pos.Y + bh; y++)
+            for (int x = pos.X; x < pos.X + bw; x++)
+                if (_tiles.Conductive(x, y)) wires++;
+        var col = !ok ? Theme.Fail : wires > 0 ? Theme.Warn : Theme.Accent;
+        float x0 = _gx + pos.X * _t, y0 = _gy + pos.Y * _t, w = bw * _t, h = bh * _t;
+        _b.RoundRect(x0, y0, w, h, 6, col.WithAlpha(0.18f));
+        _b.RoundRectOutline(x0, y0, w, h, 6, 2, col);
+    }
+
+    /// <summary>
+    /// A ROM or screen: a panel with its bit grid and pin names. A ROM's set bits are blue and the bit its address
+    /// points at is outlined. A screen's lit pixels are green; on a puzzle row that checks the screen, pixels that
+    /// differ from the wanted picture are red (bright: lit but shouldn't be; faint: should be lit).
+    /// </summary>
+    void DrawBlock(int b, int matchRow)
+    {
+        var blk = _tiles.Block(b);
+        var m = blk.Mem;
+        var r = BlockRect(b);
+        bool hover = BlockAt(_mouse) == b && !Overlay && !_painting && !blk.Locked;
+        string[]? want = null;
+        if (!m.IsRom && matchRow >= 0 && matchRow < Level.Tests.Count && Level.Tests[matchRow].Screens is { } scr &&
+            ScreenNumber(b) is var sn && sn < scr.Length)
+            want = scr[sn];
+        bool Want(int i) => want is not null && i / m.W < want.Length && i % m.W < want[i / m.W].Length && want[i / m.W][i % m.W] == '1';
+        Color4 edge = Theme.PanelEdge;
+        if (want is not null) edge = Verifier.ScreenShows(m, want) ? Theme.Pass : Theme.Fail;
+        else if (m.IsRom && m.Output) edge = Theme.On;
+        else if (blk.Locked) edge = Theme.GateEdge;
+        _b.RoundRect(r.X, r.Y, r.W, r.H, 6, hover ? Theme.ButtonHi : Theme.Panel);
+        _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 2, edge);
+
+        var g = BlockGrid(b);
+        _b.Rect(g.X, g.Y, g.W, g.H, Theme.Bg);
+        float px = g.W / m.W, py = g.H / m.H, gap = px >= 5 ? 1 : 0;
+        int addr = _c.Address(m);
+        for (int i = 0; i < m.Bits.Length; i++)
+        {
+            bool on = m.Bits[i];
+            Color4 col;
+            if (m.IsRom) col = on ? Theme.Accent : Theme.Slot;
+            else if (want is not null && Want(i) != on) col = on ? Theme.Fail : Theme.Fail.WithAlpha(0.4f);
+            else col = on ? Theme.On : Theme.Slot;
+            if (!on && col == Theme.Slot && gap == 0) continue;   // tiny bits: the dark grid background is enough
+            _b.Rect(g.X + i % m.W * px + gap / 2, g.Y + i / m.W * py + gap / 2, px - gap, py - gap, col);
+        }
+        // where the address points (for a screen, where a write would land)
+        var ac = (X: g.X + addr % m.W * px, Y: g.Y + addr / m.W * py);
+        _b.RectOutline(ac.X, ac.Y, px, py, MathF.Max(1, MathF.Min(px, py) * 0.15f),
+            m.IsRom ? (m.Output ? Theme.On : Theme.Warn) : (_c.Value(m.Drivers[m.PinWE]) ? Theme.Warn : Theme.Dim));
+
+        // pin names in the border, beside each pin
+        float ls = Math.Clamp(_t * 0.075f, 0.5f, 1.4f);
+        if (_t < 12) return;
+        for (int k = m.IsRom ? -1 : 0; k < m.PinCount; k++)
+        {
+            var pin = k < 0 ? new PinRef(PinKind.BlockOut, b) : new PinRef(PinKind.BlockIn, b, k);
+            var (cx, cy, side) = _tiles.PinCell(pin);
+            var (dx, dy) = TileBoard.Step(side);
+            var c = TileCenter(cx + dx, cy + dy);   // the border cell just inside the pin
+            string name = k < 0 ? "Q" : m.PinName(k);
+            _b.TextCentered(name, c.X, c.Y, ls, PinValue(pin) ? Theme.On : Theme.Dim2);
+        }
     }
 
     /// <summary>Outline of where the dragged display would land, coloured like the gate ghost.</summary>
@@ -2036,6 +2350,14 @@ public sealed class Game
             cols.Add((name, cx, cw, true));
             cx += cw;
         }
+        // screens a row checks: a column with a thumbnail of each wanted picture
+        int scrCol = -1;
+        if (lv.Tests.Any(t => t.Screens is not null))
+        {
+            scrCol = cols.Count;
+            cols.Add(("SCREEN", cx, Batch2D.TextWidth("SCREEN", s) + 12, true));
+            cx += cols[^1].W;
+        }
         float resultX = cx + 8;
 
         if (lv.Sequential) _b.Text("#", x, y, s, Theme.Dim);
@@ -2062,8 +2384,25 @@ public sealed class Game
 
             if (lv.Sequential) _b.Text((r + 1).ToString(), x, y, s, Theme.Dim);
             int ii = 0, oi = 0;
-            foreach (var col in cols)
+            for (int ci = 0; ci < cols.Count; ci++)
             {
+                var col = cols[ci];
+                if (ci == scrCol)
+                {
+                    float tx = col.X;
+                    foreach (var pic in row.Screens ?? [])
+                    {
+                        if (pic is not { Length: > 0 }) continue;
+                        int ph = pic.Length, pw = pic.Max(l => l.Length);
+                        float px = 14f / Math.Max(pw, ph);
+                        _b.Rect(tx - 1, y - 1, pw * px + 2, ph * px + 2, Theme.Bg);
+                        for (int pr = 0; pr < ph; pr++)
+                            for (int pc = 0; pc < pic[pr].Length; pc++)
+                                if (pic[pr][pc] == '1') _b.Rect(tx + pc * px, y + pr * px, px, px, Theme.Text);
+                        tx += pw * px + 6;
+                    }
+                    continue;
+                }
                 bool v = col.IsOut ? row.Out[oi++] : row.In[ii++];
                 float dx = col.X + (Batch2D.TextWidth(col.Name, s) - Batch2D.TextWidth("0", s)) / 2;
                 _b.Text(v ? "1" : "0", dx, y, s, v ? Theme.Text : Theme.Dim);
@@ -2134,6 +2473,19 @@ public sealed class Game
             return _dispNew
                 ? "Drop the display on the grid: pins F A G B on top, E D C DP below. Displays can stand side by side. Esc cancels."
                 : "Moving a display. Wires under its box are cleared (amber outline). Drop on the palette to remove it. Esc cancels.";
+        if (_blockDragging)
+        {
+            var (kind, _, _) = DragBlockShape();
+            return _blockNew
+                ? (kind == BlockKind.Rom
+                    ? "Drop the ROM on the grid: row address pins down the left, column address along the top, output Q on the right. Esc cancels."
+                    : "Drop the screen on the grid: row address pins down the left, column address along the top, D and WE below. Esc cancels.")
+                : "Moving it. Wires under its box are cleared (amber outline). Drop on the palette to remove it. Esc cancels.";
+        }
+        if (_paletteRom.Contains(_mouse))
+            return "Drag a read-only memory onto the grid; Q shows the bit at the row and column address. [ ] change the width, - = the height.";
+        if (_paletteScreen.Contains(_mouse))
+            return "Drag a pixel screen onto the grid: while WE is 1 it sets the pixel at the address to D. It can't be read back. [ ] width, - = height.";
         if (_paletteDisp.Contains(_mouse))
             return "Drag an 8-segment display onto the grid. Pins F A G B on top, E D C DP below, so displays can stand side by side. Right-click one to remove it.";
         if (_paletteIn.Contains(_mouse) || _paletteOut.Contains(_mouse))
@@ -2160,6 +2512,17 @@ public sealed class Game
                     : $"Output {OutName(p.Index)}. Paint a wire to it from a gate output.";
             case PinKind.DisplayIn:
                 return $"Display pin {TileBoard.SegmentNames[p.Pin]} = {(DisplaySegment(p.Index, p.Pin) ? 1 : 0)}. Paint a wire to it to light that segment.";
+            case PinKind.BlockIn:
+            {
+                var m = _tiles.Block(p.Index).Mem;
+                string name = m.PinName(p.Pin), v = PinValue(p) ? "1" : "0";
+                string what = p.Pin < m.LogH ? $"row address bit {m.LogH - 1 - p.Pin}"
+                            : p.Pin < m.LogH + m.LogW ? $"column address bit {m.LogH + m.LogW - 1 - p.Pin}"
+                            : p.Pin == m.PinD ? "data: the value a write puts in the pixel" : "write enable: while 1, the pixel at the address takes D every step";
+                return $"{BlockName(m)} pin {name} = {v}: {what}. Unwired pins read 0.";
+            }
+            case PinKind.BlockOut:
+                return $"ROM output Q = {(PinValue(p) ? 1 : 0)}: the bit at the address, one step after the address changes.";
         }
 
         if (TerminalAt(_mouse) is { } term)
@@ -2167,6 +2530,20 @@ public sealed class Game
                 ? $"Output {OutName(term.I)} = {(_c.OutputValue(term.I) ? 1 : 0)}. Drag to move it, right-click to remove it."
                 : $"Input {InName(term.I)} = {(_c.Inputs[term.I] ? 1 : 0)}. Click to toggle, drag to move, right-click to remove.";
 
+        if (BlockAt(_mouse) is var blk and >= 0)
+        {
+            var bb = _tiles.Block(blk);
+            var m = bb.Mem;
+            int a = _c.Address(m);
+            string at = $"row {a / m.W} column {a % m.W}";
+            if (m.IsRom)
+                return bb.Locked
+                    ? $"This puzzle's {BlockName(m)}: read only. The address points at {at}, which holds {(m.Bits[a] ? 1 : 0)}."
+                    : $"{BlockName(m)}: the address points at {at}, which holds {(m.Bits[a] ? 1 : 0)}. Click or drag over bits to set them, drag the border to move. [ ] - = resize, right-click removes.";
+            return bb.Locked
+                ? $"This puzzle's {BlockName(m)}: the address points at {at}. While WE is 1 that pixel takes D. The test rows check the picture."
+                : $"{BlockName(m)}: the address points at {at}. While WE is 1 that pixel takes D; it can't be read back. Drag to move, [ ] - = resize, right-click removes.";
+        }
         if (DisplayAt(_mouse) is var disp and >= 0)
         {
             string lit = string.Concat(Enumerable.Range(0, TileBoard.DispPins).Where(k => DisplaySegment(disp, k)).Select(k => TileBoard.SegmentNames[k] + " "));

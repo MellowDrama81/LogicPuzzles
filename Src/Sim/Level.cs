@@ -1,6 +1,19 @@
 namespace Gate.Sim;
 
-public sealed record TestRow(bool[] In, bool[] Out);
+public sealed record TestRow(bool[] In, bool[] Out)
+{
+    /// <summary>
+    /// What each of the level's screens (in the order of <see cref="Level.Blocks"/>) must show once the row
+    /// settles, as one '0'/'1' string per pixel row. Null, or a null entry, means that screen isn't checked.
+    /// </summary>
+    public string[]?[]? Screens { get; init; }
+}
+
+/// <summary>
+/// A ROM or screen fixed on a puzzle's board: the player can wire to it but not move, resize or edit it. Size is
+/// 2^LogW x 2^LogH; (X, Y) is its box's top-left cell. A ROM's contents are rows of '0'/'1' (top row first).
+/// </summary>
+public sealed record LevelBlock(BlockKind Kind, int LogW, int LogH, int X, int Y, string[]? Rom = null);
 
 public enum RowResult : byte { Pending, Pass, Fail, Unstable }
 
@@ -31,6 +44,8 @@ public sealed class Level
     public bool Sequential { get; init; }
     /// <summary>The level's eight outputs are the segments of an 8-segment display (a b c d e f g dp), fixed on the right edge.</summary>
     public bool Display { get; init; }
+    /// <summary>ROMs (read-only inputs) and screens (write-only outputs) locked on the board.</summary>
+    public List<LevelBlock> Blocks { get; init; } = new();
     public List<TestRow> Tests { get; init; } = new();
 }
 
@@ -85,10 +100,28 @@ public static class Verifier
             bool ok = true;
             for (int o = 0; o < row.Out.Length; o++)
                 if (c.OutputValue(o) != row.Out[o]) ok = false;
+            if (row.Screens is { } screens)
+            {
+                var shown = c.Blocks.Where(b => !b.IsRom).ToArray();
+                for (int s = 0; s < screens.Length; s++)
+                    if (screens[s] is { } want && (s >= shown.Length || !ScreenShows(shown[s], want))) ok = false;
+            }
             results[r] = ok ? RowResult.Pass : RowResult.Fail;
             if (!ok) failures++;
         }
         return results;
+    }
+
+    /// <summary>Whether a screen shows exactly this picture (rows of '0'/'1'; missing cells are off).</summary>
+    public static bool ScreenShows(MemBlock screen, IReadOnlyList<string> want)
+    {
+        for (int r = 0; r < screen.H; r++)
+            for (int col = 0; col < screen.W; col++)
+            {
+                bool w = r < want.Count && col < want[r].Length && want[r][col] == '1';
+                if (screen.Bits[r * screen.W + col] != w) return false;
+            }
+        return true;
     }
 }
 
@@ -107,6 +140,32 @@ public static class Levels
     /// <summary>The eight display outputs (a..g, then dp) for a digit.</summary>
     static bool[] Segments(int digit, bool dp = false) =>
         Enumerable.Range(0, 7).Select(s => (Digits[digit] >> (6 - s) & 1) != 0).Append(dp).ToArray();
+
+    /// <summary>The picture in the MIRROR puzzle's ROM: an F, so flipping it shows.</summary>
+    static readonly string[] MirrorPicture = ["1110", "1000", "1100", "1000"];
+
+    /// <summary>
+    /// Rows that copy a ROM picture onto a screen pixel by pixel, flipped left to right: for each address in turn,
+    /// one row with WE at 0 (set the address) and one with WE at 1 (write). Inputs are the row bits, the column
+    /// bits, then WE; every row checks the whole screen.
+    /// </summary>
+    static List<TestRow> MirrorRows(string[] pic)
+    {
+        int h = pic.Length, w = pic[0].Length;
+        int lh = System.Numerics.BitOperations.Log2((uint)h), lw = System.Numerics.BitOperations.Log2((uint)w);
+        var screen = Enumerable.Range(0, h).Select(_ => Enumerable.Repeat('0', w).ToArray()).ToArray();
+        string[] Shown() => screen.Select(r => new string(r)).ToArray();
+        var rows = new List<TestRow>();
+        for (int r = 0; r < h; r++)
+            for (int c = 0; c < w; c++)
+            {
+                var addr = Bits(r, lh).Concat(Bits(c, lw));
+                rows.Add(new TestRow(addr.Append(false).ToArray(), []) { Screens = [Shown()] });
+                screen[r][w - 1 - c] = pic[r][c];
+                rows.Add(new TestRow(addr.Append(true).ToArray(), []) { Screens = [Shown()] });
+            }
+        return rows;
+    }
 
     static int Num(params bool[] bits)
     {
@@ -268,6 +327,17 @@ public static class Levels
             Description = "Q1 Q0 is a 2-bit number that goes up by one on every rising edge of CLK, wrapping from 3 back to 0.",
             Inputs = ["CLK"], Outputs = ["Q1", "Q0"], Cols = 4, Rows = 3, Par = 4, Width = 32, Height = 23, Sequential = true,
             Tests = Sequence("0>00", "1>01", "0>01", "1>10", "0>10", "1>11", "0>11", "1>00", "0>00", "1>01"),
+        },
+        new Level
+        {
+            Id = "mirror", Name = "MIRROR",
+            Description = "The ROM on the left holds a 4x4 picture. Copy it onto the screen on the right, flipped left to right.\n\n" +
+                          "R1 R0 pick a row and C1 C0 a column. The ROM's output Q is the bit at its address, one step later. While WE is 1, the screen's pixel at its address takes D. The ROM is read only and the screen write only, so neither can remember anything for you.\n\n" +
+                          "The tests visit every address in turn: first with WE at 0 to set the address, then with WE at 1 to write. Every row checks the whole screen.",
+            Inputs = ["R1", "R0", "C1", "C0", "WE"], Outputs = [], Sequential = true,
+            Cols = 3, Rows = 2, Par = 2, Width = 50, Height = 30,
+            Blocks = [new LevelBlock(BlockKind.Rom, 2, 2, 12, 11, MirrorPicture), new LevelBlock(BlockKind.Screen, 2, 2, 34, 11)],
+            Tests = MirrorRows(MirrorPicture),
         },
     };
 

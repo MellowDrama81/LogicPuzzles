@@ -91,7 +91,7 @@ static partial class SelfTest
 
             for (int attempt = 1; attempt <= attempts; attempt++)
             {
-                var t = new TileBoard(level.Cols, level.Rows, level.Gap, nIn, nOut, width, height, displayOutputs: level.Display);
+                var t = new TileBoard(level.Cols, level.Rows, level.Gap, nIn, nOut, width, height, displayOutputs: level.Display, blocks: level.Blocks);
                 if (!PlaceGates(t, gates, depth, nIn, nOut, attempt == 1 ? null : rng)) continue;
 
                 var order = nets.ToList();
@@ -139,10 +139,16 @@ static partial class SelfTest
                         if (c.Gates[g].Drivers[p] == src) sinks.Add(new PinRef(PinKind.GateIn, g, p));
                 for (int o = 0; o < c.OutputDrivers.Length; o++)
                     if (c.OutputDrivers[o] == src) sinks.Add(new PinRef(PinKind.LevelOut, o));
+                // a level's blocks are its board's first block slots, in the same order
+                for (int b = 0; b < c.Blocks.Length; b++)
+                    for (int k = 0; k < c.Blocks[b].PinCount; k++)
+                        if (c.Blocks[b].Drivers[k] == src) sinks.Add(new PinRef(PinKind.BlockIn, b, k));
                 if (sinks.Count > 0) nets.Add(new Net(srcPin, sinks));
             }
             for (int i = 0; i < nIn; i++) Add(Node.Input(i), new PinRef(PinKind.LevelIn, i));
             foreach (int g in gates) Add(Node.Gate(g), new PinRef(PinKind.GateOut, g));
+            for (int b = 0; b < c.Blocks.Length; b++)
+                if (c.Blocks[b].IsRom) Add(Node.Rom(b), new PinRef(PinKind.BlockOut, b));
             return nets;
         }
 
