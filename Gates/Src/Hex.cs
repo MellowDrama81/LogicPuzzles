@@ -16,6 +16,24 @@ public readonly record struct Hex(int Q, int R)
 
     public static int Opposite(int side) => (side + 3) % 6;
 
+    public static Hex operator +(Hex a, Hex b) => new(a.Q + b.Q, a.R + b.R);
+    public static Hex operator -(Hex a, Hex b) => new(a.Q - b.Q, a.R - b.R);
+
+    /// <summary>This hex, as an offset from (0, 0), turned clockwise by steps × 60° (side d moves to side d + steps).</summary>
+    public Hex Rotated(int steps)
+    {
+        var h = this;
+        for (int i = 0; i < ((steps % 6) + 6) % 6; i++) h = new(-h.R, h.Q + h.R);
+        return h;
+    }
+
+    /// <summary>A six-bit set of sides, turned clockwise by steps × 60°.</summary>
+    public static int RotateSides(int bits, int steps)
+    {
+        int s = ((steps % 6) + 6) % 6;
+        return ((bits << s) | (bits >> (6 - s))) & 63;
+    }
+
     /// <summary>Offset ("odd-q") column/row, used to give boards a rectangular shape.</summary>
     public static Hex FromOffset(int col, int row) => new(col, row - (col - (col & 1)) / 2);
     public int Col => Q;

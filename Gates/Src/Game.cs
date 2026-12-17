@@ -90,6 +90,22 @@ public sealed class Game
     int _menuSel;                             // the highlighted menu choice (arrow keys, hover)
     readonly List<(RectF R, Action A)> _menuItems = new();
     double _time;                             // seconds since start, for the title screen's animation
+    // selection, clipboard, blueprints and chips
+    bool _selecting, _hasSel;
+    Vector2 _selA, _selB;                     // corners of the selection box, in board units
+    Blueprint? _clipboard;
+    Blueprint? _pasting;                      // follows the mouse until it is placed; R turns it
+    ChipDef? _placingChip;                    // a chip from the menu, following the mouse; R turns it
+    int _chipRot;
+    bool _showBlueprints, _showChips;
+    float _listScroll;
+    SavedBlueprint? _confirmDeleteBp;         // the blueprint whose DEL was clicked, waiting for YES or NO
+    string? _confirmDeleteChip;               // likewise for a chip, by Id
+    string? _naming;                          // the name being typed for a new blueprint or chip
+    Blueprint? _toSave;
+    ChipDef? _toChip;
+    bool Overlay => _showLevels || _showBlueprints || _showChips || _naming is not null;
+
     string _toast = "";
     double _toastT;
     Color4 _toastColor = Theme.Text;
@@ -109,6 +125,7 @@ public sealed class Game
         {
             _kb ??= kb;
             kb.KeyDown += OnKeyDown;
+            kb.KeyChar += OnKeyChar;
         }
         int start = _save.Current == "sandbox" ? -1 : Math.Max(0, _levels.FindIndex(l => l.Id == _save.Current));
         if (_save.Current == "") start = Math.Max(0, _levels.FindIndex(l => !_save.For(l.Id).Solved));
@@ -121,7 +138,10 @@ public sealed class Game
     {
         _li = li;
         _board = Level.NewBoard();
-        SaveData.LoadInto(_save.For(Level.Id), _board);
+        _save.LoadInto(_save.For(Level.Id), _board);
+        _hasSel = _selecting = false;
+        _pasting = null;
+        _placingChip = null;
         _undo.Clear();
         _redo.Clear();
         _results = null;
@@ -136,7 +156,7 @@ public sealed class Game
 
     void SaveBoard()
     {
-        SaveData.Store(_save.For(Level.Id), _board);
+        _save.Store(_save.For(Level.Id), _board);
         _save.Write();
     }
 
@@ -263,7 +283,7 @@ public sealed class Game
     bool OverBoard(out Hex h)
     {
         h = Hex.FromPoint(ToBoard(_mouse));
-        return Area.Contains(_mouse) && !_showLevels && !_onMenu;
+        return Area.Contains(_mouse) && !Overlay && !_onMenu;
     }
 
     // ------------------------------------------------------------------ editing
@@ -303,7 +323,7 @@ public sealed class Game
         if (_erasing) { SetCell(h, null); return; }
         if (_board.Get(h) is null) SetCell(h, new Cell(CellKind.Wire));
         if (from is { } f && Board.SideTo(f, h) is int side and >= 0 && _board.Get(f) is not null && _board.Get(h) is not null
-            && !_board.Connects(f, side))
+            && !_board.Connects(f, side) && _board.CanLink(f, side) && _board.CanLink(h, Hex.Opposite(side)))
         {
             _board.SetLink(f, side, true);
             _strokeChanged = true;
@@ -384,8 +404,8 @@ public sealed class Game
         {
             foreach (var (r, a) in _buttons)
                 if (r.Contains(_mouse)) { a(); return; }
-            if (_onMenu) return;
-            if (_showLevels) { _showLevels = false; return; }
+            if (_onMenu || _naming is not null) return;
+            if (_showLevels || _showBlueprints || _showChips) { _showLevels = _showBlueprints = _showChips = false; return; }
             foreach (var (r, row) in _rowRects)
                 if (r.Contains(_mouse))
                 {
@@ -400,6 +420,7 @@ public sealed class Game
 
         if (button == MouseButton.Right)
         {
+            if (_pasting is not null || _placingChip is not null) { _pasting = null; _placingChip = null; return; }
             _erasing = true;
             _lastHex = h;
             BeginStroke();
@@ -408,8 +429,18 @@ public sealed class Game
         }
         if (button != MouseButton.Left) return;
 
+        if (_pasting is not null) { PasteAt(h); return; }
+        if (_placingChip is not null) { PlaceChipAt(h); return; }
         _pressHex = h;
         _dragged = false;
+        if (Shift && _board.Get(h) is not { Kind: CellKind.In or CellKind.Clock })
+        {
+            // Shift+drag selects (Shift+click on a clock still makes it faster)
+            _selecting = _hasSel = true;
+            _selA = _selB = ToBoard(_mouse);
+            return;
+        }
+        _hasSel = false;
         if (_board.Get(h) is { Kind: CellKind.In or CellKind.Clock } && _tool != Tool.Erase)
         {
             // a click toggles the input (or changes the clock's rate); a drag paints a wire out of it
@@ -450,6 +481,7 @@ public sealed class Game
             return;
         }
         if (_panning) { _cam -= d / _zoom; return; }
+        if (_selecting) { _selB = ToBoard(p); return; }
         if (_painting || _erasing)
         {
             var h = Hex.FromPoint(ToBoard(p));
@@ -465,6 +497,11 @@ public sealed class Game
     void OnMouseUp(IMouse mouse, MouseButton button)
     {
         if (button == MouseButton.Middle) _panning = false;
+        if (button == MouseButton.Left && _selecting)
+        {
+            _selecting = false;
+            _hasSel = SelectedHexes().Count > 0;
+        }
         if ((button == MouseButton.Left && _painting) || (button == MouseButton.Right && _erasing) || (button == MouseButton.Left && _erasing && _tool == Tool.Erase))
         {
             if (button == MouseButton.Left && _painting && !_dragged && _board.Get(_pressHex) is { Kind: CellKind.In } input)
@@ -482,7 +519,8 @@ public sealed class Game
 
     void OnScroll(float dy)
     {
-        if (!Area.Contains(_mouse) || _showLevels || _onMenu) return;
+        if (_showBlueprints || _showChips) { _listScroll = MathF.Max(0, _listScroll - dy * 40); return; }
+        if (!Area.Contains(_mouse) || Overlay || _onMenu) return;
         var before = ToBoard(_mouse);
         _zoom = Math.Clamp(_zoom * MathF.Pow(1.15f, dy), 8, 160);
         _cam += before - ToBoard(_mouse);
@@ -495,10 +533,43 @@ public sealed class Game
             MenuKey(key);
             return;
         }
+        if (_naming is not null)
+        {
+            // the name prompt takes the keyboard; letters arrive through OnKeyChar
+            if (key == Key.Backspace && _naming.Length > 0) _naming = _naming[..^1];
+            else if (key is Key.Enter or Key.KeypadEnter) FinishNaming();
+            else if (key == Key.Escape) { _naming = null; _toSave = null; _toChip = null; }
+            return;
+        }
+        if (_showBlueprints && key is not (Key.Escape or Key.B)) return;
+        if (_showChips && key is not (Key.Escape or Key.K)) return;
         switch (key)
         {
             case Key.M: ToMenu(); break;
-            case Key.Escape: if (_showLevels) _showLevels = false; else _tool = Tool.Wire; break;
+            case Key.Escape:
+                if (_showBlueprints && _confirmDeleteBp is not null) _confirmDeleteBp = null;
+                else if (_showChips && _confirmDeleteChip is not null) _confirmDeleteChip = null;
+                else if (_showLevels || _showBlueprints || _showChips) _showLevels = _showBlueprints = _showChips = false;
+                else if (_pasting is not null) _pasting = null;
+                else if (_placingChip is not null) _placingChip = null;
+                else if (_hasSel) _hasSel = false;
+                else _tool = Tool.Wire;
+                break;
+            case Key.C when Ctrl: CopySelection(cut: false); break;
+            case Key.X when Ctrl: CopySelection(cut: true); break;
+            case Key.V when Ctrl:
+                if (_clipboard is null) Toast("Nothing copied yet: Shift+drag to select, then Ctrl+C", Theme.Dim2);
+                else BeginPaste(_clipboard);
+                break;
+            case Key.S when Ctrl: SaveSelectionAsBlueprint(); break;
+            case Key.P when Ctrl: PackageSelection(); break;
+            case Key.A when Ctrl: SelectAll(); break;
+            case Key.Delete or Key.Backspace: DeleteSelection(); break;
+            case Key.B when !Ctrl: OpenList(blueprints: !_showBlueprints, chips: false); break;
+            case Key.K when !Ctrl:
+                if (Level.Sandbox) OpenList(blueprints: false, chips: !_showChips);
+                else Toast("Chips are made and used in the sandbox", Theme.Dim2);
+                break;
             case Key.Number1: _tool = Tool.Wire; break;
             case Key.Number2: _tool = Tool.Cross; break;
             case Key.Number3: _tool = Tool.Gate; break;
@@ -506,7 +577,11 @@ public sealed class Game
             case Key.Number5 when Level.Sandbox: _tool = Tool.In; break;
             case Key.Number6 when Level.Sandbox: _tool = Tool.Out; break;
             case Key.Number7 when Level.Sandbox: _tool = Tool.Clock; break;
-            case Key.R: Rotate(Shift ? -1 : 1); break;
+            case Key.R:
+                if (_pasting is not null) _pasting = _pasting.Rotated(Shift ? -1 : 1);
+                else if (_placingChip is not null) _chipRot = (_chipRot + (Shift ? 5 : 1)) % 6;
+                else Rotate(Shift ? -1 : 1);
+                break;
             case Key.Z when Ctrl: if (Shift) Redo(); else Undo(); break;
             case Key.Y when Ctrl: Redo(); break;
             case Key.Space: _paused = !_paused; break;
@@ -514,11 +589,17 @@ public sealed class Game
             case Key.LeftBracket: _speedIdx = Math.Max(0, _speedIdx - 1); break;
             case Key.RightBracket: _speedIdx = Math.Min(Speeds.Length - 1, _speedIdx + 1); break;
             case Key.T: RunTests(); break;
-            case Key.L: _showLevels = !_showLevels; break;
+            case Key.L when !Ctrl: _showLevels = !_showLevels; break;
             case Key.Home: FitView(); break;
             case Key.PageUp: PrevLevel(); break;
             case Key.PageDown: NextLevel(); break;
         }
+    }
+
+    void OnKeyChar(IKeyboard kb, char ch)
+    {
+        if (_naming is null || ch < ' ' || ch > '~' || _naming.Length >= 20) return;
+        _naming += char.ToUpperInvariant(ch);
     }
 
     void SwitchTo(int li)
@@ -584,11 +665,14 @@ public sealed class Game
         DrawTopBar();
         DrawSidebar();
         DrawStatusBar();
-        if (_showLevels)
+        if (_showLevels || _showBlueprints || _showChips || _naming is not null)
         {
             _buttons.Clear();
             _rowRects.Clear();
-            DrawLevelMenu();
+            if (_showLevels) DrawLevelMenu();
+            else if (_showBlueprints) DrawBlueprintMenu();
+            else if (_showChips) DrawChipMenu();
+            if (_naming is not null) DrawNamePrompt();
         }
         DrawToast();
 
@@ -652,18 +736,35 @@ public sealed class Game
                 case CellKind.Gate: DrawGate(h, p, c.Rot, _comp.GateIndex.GetValueOrDefault(h, -1), 1); break;
                 case CellKind.In or CellKind.Out: DrawTerminal(h, p, c); break;
                 case CellKind.Clock: DrawClock(h, p, c); break;
+                case CellKind.Chip when c.Index == 0 && c.Chip is not null:
+                    DrawChip(h, c.Chip, c.Rot, Theme.GateBody, Theme.GateEdge, live: true);
+                    break;
+            }
+        }
+
+        DrawSelection();
+        if (OverBoard(out var gh) && !_panning)
+        {
+            if (_pasting is not null) { DrawPasteGhost(gh); return; }
+            if (_placingChip is { } pc)
+            {
+                var at = ChipLayout.CentredAnchor(pc, _chipRot, gh);
+                var col = !_board.CanPlaceChip(at, pc, _chipRot) ? Theme.Fail
+                    : Enumerable.Range(0, ChipLayout.Parts(pc)).Any(j => _board.Get(ChipLayout.Part(at, _chipRot, j)) is not null) ? Theme.Warn : Theme.Accent;
+                DrawChip(at, pc, _chipRot, col.WithAlpha(0.25f), col, live: false);
+                return;
             }
         }
 
         // what the current tool would do
-        if (OverBoard(out var hh) && !_painting && !_erasing && !_panning)
+        if (OverBoard(out var hh) && !_painting && !_erasing && !_panning && !_selecting)
         {
             var p = ToScreen(hh.Center);
             var cell = _board.Get(hh);
             bool ok = CanPlace(hh);
             if (_tool == Tool.Gate && ok && cell?.Kind != CellKind.Gate && cell?.Kind is not (CellKind.In or CellKind.Out or CellKind.Clock))
                 DrawGate(hh, p, _rot, -1, 0.45f);
-            else if (cell?.Kind != CellKind.Gate || _tool == Tool.Erase)
+            else if (cell?.Kind is not (CellKind.Gate or CellKind.Chip) || _tool == Tool.Erase)
                 HexOutline(p, _zoom * 0.96f, MathF.Max(1.5f, _zoom * 0.05f),
                     (ok ? (_tool == Tool.Erase ? Theme.Fail : Theme.Accent) : Theme.Dim).WithAlpha(0.7f));
         }
@@ -880,7 +981,22 @@ public sealed class Game
             Button(r, ToolNames[i], () => _tool = t, selected: _tool == t);
             _b.Text((i + 1).ToString(), r.X + 5, r.Y + 4, Small, Theme.Dim);
         }
-        y += (nTools + 2) / 3 * 38 + 10;
+        y += (nTools + 2) / 3 * 38;
+
+        // blueprints, and chips in the sandbox
+        {
+            float hw = Level.Sandbox ? (w - 6) / 2 : w;
+            var r = new RectF(x, y, hw, 32);
+            Button(r, $"BLUEPRINTS {_save.Blueprints.Count}", () => OpenList(blueprints: true, chips: false), selected: _pasting is not null, scale: Small);
+            _b.Text("B", r.X + 5, r.Y + 4, Small, Theme.Dim);
+            if (Level.Sandbox)
+            {
+                r = new RectF(x + hw + 6, y, hw, 32);
+                Button(r, $"CHIPS {_save.Chips.Count}", () => OpenList(blueprints: false, chips: true), selected: _placingChip is not null, scale: Small);
+                _b.Text("K", r.X + 5, r.Y + 4, Small, Theme.Dim);
+            }
+            y += 38 + 10;
+        }
 
         // the gate legend: a small gate and what each output means
         {
@@ -903,7 +1019,7 @@ public sealed class Game
         _b.Text(head, x, y, 2.5f, save.Solved ? Theme.Pass : Theme.Text);
         y += 26;
         string stats = Level.Sandbox
-            ? $"GATES: {_board.GateCount}"
+            ? $"GATES: {_board.GateCount}" + (_board.ChipCount > 0 ? $"  CHIPS: {_board.ChipCount}" : "")
             : $"GATES: {_board.GateCount}  PAR: {Level.Par}  BEST: {(save.Best > 0 ? save.Best.ToString() : "-")}";
         _b.Text(stats, x, y, Small, Theme.Dim2);
         y += LineH + 8;
@@ -1006,6 +1122,16 @@ public sealed class Game
 
     string HoverInfo()
     {
+        if (_naming is not null) return $"Type a name for the {(_toChip is not null ? "chip" : "blueprint")}. Enter saves, Esc cancels.";
+        if (_showBlueprints) return "Click a blueprint to place it. Save new ones by Shift+dragging over part of a circuit and pressing Ctrl+S. Esc closes.";
+        if (_showChips) return "Click a chip to place it. Make new ones by Shift+dragging over a circuit with its IN and OUT terminals and pressing Ctrl+P. Esc closes.";
+        if (_pasting is not null)
+            return "Click to place" + (_pasting.Name.Length > 0 ? " " + _pasting.Name : "") + $" ({_pasting.Describe()}). R turns it. Keep clicking to place more. Right-click or Esc stops.";
+        if (_placingChip is { } placing)
+            return $"Click to place {placing.Name} ({placing.Describe()}). R turns it. Keep clicking to place more. Right-click or Esc stops.";
+        if (_selecting) return "Selecting: every cell whose middle is inside the box. Chips count when all of them is inside.";
+        if (_hasSel)
+            return "Ctrl+C copy  Ctrl+X cut  Del delete  Ctrl+S save as blueprint" + (Level.Sandbox ? "  Ctrl+P package as chip" : "") + "  Esc deselect";
         if (!OverBoard(out var h)) return "Drag: wire  Right drag: erase  Middle drag: pan  Wheel: zoom  Space: pause  [ ]: speed  T: test  L: levels  M: menu";
         var c = _board.Get(h);
         if (c is null) return _board.InBounds(h) ? "Empty" : "Off the board";
@@ -1017,6 +1143,16 @@ public sealed class Game
             case CellKind.Out: return $"Output {TerminalName(c)}: {(NetOn(_comp.CellNet[h]) ? "ON" : "off")}";
             case CellKind.Clock:
                 return $"Clock: {ClockRate.HalfPeriod(c.Index)} steps off, {ClockRate.HalfPeriod(c.Index)} on, now {(NetOn(_comp.CellNet[h]) ? "ON" : "off")}   Click: slower  Shift+click: faster";
+            case CellKind.Chip when c.Chip is { } def:
+            {
+                int side = Hex.SideToward(ToBoard(_mouse) - h.Center);
+                if (ChipLayout.PinAt(def, c.Rot, c.Index, side) is { } pin)
+                {
+                    bool on = NetOn(_comp.ChipPinNet.GetValueOrDefault((h, side), -1));
+                    return $"Chip {def.Name} {(pin.Output ? "output" : "input")} {(pin.Output ? def.Outputs : def.Inputs)[pin.Index]}: {(on ? "ON" : "off")}";
+                }
+                return $"Chip {def.Name}: {def.Describe()}. Its gates take a step each, as on the board. Right-drag erases it.";
+            }
             case CellKind.Gate:
             {
                 int side = Hex.SideToward(ToBoard(_mouse) - h.Center);
@@ -1027,6 +1163,411 @@ public sealed class Game
             }
         }
         return "";
+    }
+
+    // ------------------------------------------------------------------ selection, clipboard, blueprints, chips
+
+    /// <summary>The occupied hexes whose middles are inside the selection box (half a hex of slack, so Shift+click takes one).</summary>
+    List<Hex> SelectedHexes()
+    {
+        var lo = Vector2.Min(_selA, _selB) - new Vector2(0.5f);
+        var hi = Vector2.Max(_selA, _selB) + new Vector2(0.5f);
+        return _board.Cells.Keys.Where(h =>
+        {
+            var c = h.Center;
+            return c.X >= lo.X && c.X <= hi.X && c.Y >= lo.Y && c.Y <= hi.Y;
+        }).ToList();
+    }
+
+    void SelectAll()
+    {
+        var pts = _board.Cells.Where(kv => !kv.Value.Locked).Select(kv => kv.Key.Center).ToList();
+        if (pts.Count == 0) { Toast("There's nothing on the board to select", Theme.Dim2); return; }
+        _selA = new Vector2(pts.Min(p => p.X), pts.Min(p => p.Y));
+        _selB = new Vector2(pts.Max(p => p.X), pts.Max(p => p.Y));
+        _hasSel = true;
+    }
+
+    Blueprint? CaptureSelection()
+    {
+        if (!_hasSel) { Toast("Nothing selected: Shift+drag over part of the circuit first", Theme.Dim2); return null; }
+        var bp = Blueprint.Capture(_board, SelectedHexes());
+        if (bp is null) Toast("The selection has nothing in it that can be copied", Theme.Dim2);
+        return bp;
+    }
+
+    void CopySelection(bool cut)
+    {
+        if (CaptureSelection() is not { } bp) return;
+        _clipboard = bp;
+        if (cut) DeleteSelection(toast: false);
+        Toast($"{(cut ? "Cut" : "Copied")} {bp.Describe()}. Ctrl+V to paste", Theme.Accent);
+    }
+
+    /// <summary>Empties the selection: what a copy would take (not a level's terminals, nor a chip that's only partly inside).</summary>
+    void DeleteSelection(bool toast = true)
+    {
+        if (!_hasSel) return;
+        var sel = SelectedHexes();
+        var set = sel.ToHashSet();
+        var snap = _board.Snapshot();
+        bool any = false;
+        foreach (var h in sel)
+        {
+            if (_board.Get(h) is not { Locked: false } c) continue;
+            if (c.Kind == CellKind.Chip && !_board.ChipHexes(h, c).All(set.Contains)) continue;
+            _board.Remove(h);
+            any = true;
+        }
+        _hasSel = false;
+        if (!any) return;
+        PushUndo(snap);
+        if (toast) Toast("Deleted the selection (Ctrl+Z to undo)", Theme.Dim2);
+    }
+
+    void BeginPaste(Blueprint bp)
+    {
+        if (bp.ChipCount > 0 && !Level.Sandbox)
+        {
+            Toast("This has chips in it, and chips work only in the sandbox", Theme.Warn);
+            return;
+        }
+        _placingChip = null;
+        _pasting = bp;
+        _hasSel = false;
+        _showBlueprints = false;
+    }
+
+    void PasteAt(Hex h)
+    {
+        var bp = _pasting!;
+        if (bp.FitAt(_board, h, Level.Sandbox) == Blueprint.Fit.Blocked)
+        {
+            Toast("It doesn't fit there: it needs empty hexes, or wires and crossings it can replace", Theme.Warn);
+            return;
+        }
+        var snap = _board.Snapshot();
+        bp.PasteInto(_board, h, Level.Sandbox);
+        PushUndo(snap);
+        if (!Level.Sandbox && bp.HasTerminals) Toast("Its inputs, outputs and clocks were left out: those are for the sandbox", Theme.Dim2);
+    }
+
+    void SaveSelectionAsBlueprint()
+    {
+        if (CaptureSelection() is not { } bp) return;
+        _toSave = bp;
+        _toChip = null;
+        _naming = "";
+    }
+
+    /// <summary>Ctrl+P: packages the selection into a chip, then asks for its name.</summary>
+    void PackageSelection()
+    {
+        if (!Level.Sandbox) { Toast("Chips are made and used in the sandbox", Theme.Dim2); return; }
+        if (!_hasSel) { Toast("Shift+drag over a circuit with its IN and OUT terminals first, then Ctrl+P", Theme.Dim2); return; }
+        var (def, error) = Blueprint.Package(_board, SelectedHexes(), TerminalName);
+        if (def is null) { Toast(error!, Theme.Warn); return; }
+        _toChip = def;
+        _toSave = null;
+        _naming = "";
+    }
+
+    void FinishNaming()
+    {
+        string name = (_naming ?? "").Trim();
+        if (_toChip is { } def)
+        {
+            def.Name = name.Length > 0 ? name : $"CHIP {_save.Chips.Count + 1}";
+            bool replaced = _save.AddChip(def);
+            _save.Write();
+            Toast($"{(replaced ? "Replaced" : "Saved")} chip {def.Name} ({def.Describe()}). K to place it", Theme.Pass);
+        }
+        else if (_toSave is { } bp)
+        {
+            bp.Name = name.Length > 0 ? name : $"BLUEPRINT {_save.Blueprints.Count + 1}";
+            bool replaced = _save.AddBlueprint(bp);
+            _save.Write();
+            Toast($"{(replaced ? "Replaced" : "Saved")} blueprint {bp.Name} ({bp.Describe()}). B to place it", Theme.Pass);
+        }
+        _naming = null;
+        _toSave = null;
+        _toChip = null;
+        _hasSel = false;
+    }
+
+    void OpenList(bool blueprints, bool chips)
+    {
+        _showBlueprints = blueprints;
+        _showChips = chips && Level.Sandbox;
+        if (_showBlueprints || _showChips) _showLevels = false;
+        _listScroll = 0;
+        _confirmDeleteBp = null;
+        _confirmDeleteChip = null;
+    }
+
+    void PlaceChipAt(Hex h)
+    {
+        var def = _placingChip!;
+        var at = ChipLayout.CentredAnchor(def, _chipRot, h);
+        if (!_board.CanPlaceChip(at, def, _chipRot))
+        {
+            Toast("It doesn't fit there: a chip needs empty hexes, or wires and crossings", Theme.Warn);
+            return;
+        }
+        var snap = _board.Snapshot();
+        _board.PlaceChip(at, def, _chipRot);
+        PushUndo(snap);
+    }
+
+    void DrawSelection()
+    {
+        if (!_hasSel) return;
+        var a = ToScreen(Vector2.Min(_selA, _selB));
+        var b = ToScreen(Vector2.Max(_selA, _selB));
+        _b.Rect(a.X, a.Y, b.X - a.X, b.Y - a.Y, Theme.Accent.WithAlpha(0.06f));
+        _b.RectOutline(a.X, a.Y, b.X - a.X, b.Y - a.Y, 1.5f, Theme.Accent.WithAlpha(0.8f));
+        foreach (var h in SelectedHexes())
+            HexOutline(ToScreen(h.Center), _zoom * 0.96f, MathF.Max(1.5f, _zoom * 0.06f), Theme.Accent);
+    }
+
+    void DrawPasteGhost(Hex at)
+    {
+        var bp = _pasting!;
+        var col = bp.FitAt(_board, at, Level.Sandbox) switch
+        {
+            Blueprint.Fit.Fits => Theme.Accent,
+            Blueprint.Fit.ReplacesWires => Theme.Warn,
+            _ => Theme.Fail,
+        };
+        foreach (var (rel, c) in bp.Cells)
+        {
+            var p = ToScreen((at + rel).Center);
+            bool left = !Level.Sandbox && c.Kind is CellKind.In or CellKind.Out or CellKind.Clock;
+            HexFill(p, _zoom * 0.92f, col.WithAlpha(left ? 0.06f : c.Kind is CellKind.Wire or CellKind.Cross ? 0.12f : 0.3f));
+            for (int s = 0; s < 6; s++)
+                if (c.Linked(s)) _b.Line(p, p + Hex.SideDir(s) * Hex.Apothem * _zoom, _zoom * 0.2f, col.WithAlpha(left ? 0.2f : 0.6f));
+            if (c.Kind is not (CellKind.Wire or CellKind.Cross))
+                HexOutline(p, _zoom * 0.9f, MathF.Max(1.5f, _zoom * 0.05f), col.WithAlpha(left ? 0.25f : 0.8f));
+        }
+    }
+
+    /// <summary>
+    /// A chip: its parts joined into one body, a pin on each pin side (inputs ringed like a gate's), and its name.
+    /// Live chips light their pins and show the wires linked to them; a ghost (live: false) is just the shape.
+    /// </summary>
+    void DrawChip(Hex anchor, ChipDef def, int rot, Color4 fill, Color4 edge, bool live)
+    {
+        int n = ChipLayout.Parts(def);
+        var parts = Enumerable.Range(0, n).Select(j => ChipLayout.Part(anchor, rot, j)).ToList();
+        var set = parts.ToHashSet();
+        float r = _zoom * 0.95f, t = MathF.Max(1.5f, _zoom * 0.06f);
+        var pins = new List<(Hex H, int Side, bool Output, int Index)>();
+        for (int i = 0; i < def.Inputs.Count; i++) { var (j, s) = ChipLayout.InputPin(def, rot, i); pins.Add((parts[j], s, false, i)); }
+        for (int o = 0; o < def.Outputs.Count; o++) { var (j, s) = ChipLayout.OutputPin(def, rot, o); pins.Add((parts[j], s, true, o)); }
+        bool PinOn((Hex H, int Side, bool, int) pin) => live && NetOn(_comp.ChipPinNet.GetValueOrDefault((pin.H, pin.Side), -1));
+
+        foreach (var pin in pins)
+            if (live && _board.Connects(pin.H, pin.Side))
+            {
+                var p = ToScreen(pin.H.Center);
+                var d = Hex.SideDir(pin.Side) * Hex.Apothem * _zoom;
+                _b.Line(p + d * 0.62f, p + d * 1.01f, _zoom * 0.3f, Signal(PinOn(pin)));
+            }
+
+        int ax = ChipLayout.Axis(rot);
+        foreach (var h in parts) HexFill(ToScreen(h.Center), r, fill);
+        for (int j = 0; j + 1 < n; j++)
+        {
+            // close the seam between neighbouring parts
+            var a = ToScreen(parts[j].Center);
+            var b = ToScreen(parts[j + 1].Center);
+            _b.Quad(a + Hex.Corner(ax) * r, a + Hex.Corner(ax + 1) * r, b + Hex.Corner(ax + 3) * r, b + Hex.Corner(ax + 4) * r, fill);
+        }
+        foreach (var h in parts)
+        {
+            var p = ToScreen(h.Center);
+            for (int s = 0; s < 6; s++)
+            {
+                if (set.Contains(h.Neighbor(s))) continue;
+                var c0 = p + Hex.Corner(s) * r;
+                var c1 = p + Hex.Corner(s + 1) * r;
+                _b.Line(c0, c1, t, edge);
+                _b.Circle(c0.X, c0.Y, t / 2, edge, 8);
+                _b.Circle(c1.X, c1.Y, t / 2, edge, 8);
+            }
+        }
+
+        float pr = _zoom * 0.2f;
+        foreach (var pin in pins)
+        {
+            var pp = ToScreen(pin.H.Center) + Hex.SideDir(pin.Side) * Hex.Apothem * _zoom * 0.62f;
+            bool on = PinOn(pin);
+            var pf = on ? Theme.On : pin.Output ? Theme.PinOff : Theme.Accent.WithAlpha(0.35f);
+            _b.Circle(pp.X, pp.Y, pr, live ? pf : edge.WithAlpha(0.4f), 16);
+            if (!pin.Output) _b.Ring(pp.X, pp.Y, pr, MathF.Max(1, _zoom * 0.03f), live ? Theme.Accent : edge, 16);
+            if (live && _zoom >= 34)
+                _b.TextCentered((pin.Output ? def.Outputs : def.Inputs)[pin.Index], pp.X, pp.Y, 1, on ? Theme.Bg : Theme.Text);
+        }
+
+        if (_zoom >= 16 && def.Name.Length > 0)
+        {
+            var mid = parts.Aggregate(Vector2.Zero, (acc, h) => acc + h.Center) / n;
+            var m = ToScreen(mid);
+            float scale = Math.Clamp(MathF.Min(_zoom * 0.9f / Batch2D.TextWidth(def.Name, 1), _zoom * 0.03f), 0.5f, 2.5f);
+            _b.TextCentered(def.Name, m.X, m.Y, scale, live ? Theme.Text : edge);
+        }
+    }
+
+    /// <summary>Hexes at offsets, drawn small and fitted into a box: a blueprint's or chip's picture in a menu.</summary>
+    void DrawMiniHexes(IReadOnlyList<(Hex H, Color4 C)> cells, RectF box)
+    {
+        if (cells.Count == 0) return;
+        var pts = cells.Select(c => c.H.Center).ToList();
+        float x0 = pts.Min(p => p.X) - 1, x1 = pts.Max(p => p.X) + 1, y0 = pts.Min(p => p.Y) - 1, y1 = pts.Max(p => p.Y) + 1;
+        float s = MathF.Min(box.W / (x1 - x0), box.H / (y1 - y0));
+        var off = new Vector2(box.X + (box.W - (x1 - x0) * s) / 2 - x0 * s, box.Y + (box.H - (y1 - y0) * s) / 2 - y0 * s);
+        for (int i = 0; i < cells.Count; i++) HexFill(off + pts[i] * s, s * 0.92f, cells[i].C);
+    }
+
+    static Color4 MiniColor(CellKind k) => k switch
+    {
+        CellKind.Gate => Theme.GateEdge,
+        CellKind.Chip => Theme.Accent,
+        CellKind.In or CellKind.Out or CellKind.Clock => Theme.Warn,
+        _ => Theme.WireOff,
+    };
+
+    /// <summary>
+    /// A menu of saved things: click a row to use it, DEL (then YES) to delete it. Rows are info(k) = name, detail
+    /// and picture; confirming(k) says whether row k is waiting for YES or NO.
+    /// </summary>
+    void DrawList(string title, string help, string empty, int count, Func<int, (string Name, string Detail, List<(Hex, Color4)> Picture)> info,
+                  Action<int> pick, Func<int, bool> confirming, Action<int> askDelete, Action<int> delete, Action cancelDelete, Action close)
+    {
+        _b.Rect(0, 0, _W, _H, new Color4(0, 0, 0, 0.65f));
+        const float rh = 56, gap = 8;
+        float pw = MathF.Min(760, _W - 40);
+        float ph = MathF.Min(Math.Max(1, count) * (rh + gap) - gap + 150, _H - 20);
+        float px = (_W - pw) / 2, py = MathF.Max(10, (_H - ph) / 2);
+        _b.RoundRect(px, py, pw, ph, 10, Theme.Panel);
+        _b.RoundRectOutline(px, py, pw, ph, 10, 1, Theme.PanelEdge);
+        _b.Text(title, px + 24, py + 22, 3, Theme.Accent);
+        _b.Text(help, px + 24, py + 56, Small, Theme.Dim2);
+        Button(new RectF(px + pw - 24 - 44, py + 16, 44, 34), "X", close);
+        if (count == 0)
+        {
+            _b.Text(empty, px + 24, py + 96, 2, Theme.Dim);
+            return;
+        }
+        float top = py + 84, bottom = py + ph - 16;
+        float maxScroll = MathF.Max(0, count * (rh + gap) - gap - (bottom - top));
+        _listScroll = MathF.Min(_listScroll, maxScroll);
+        for (int k = 0; k < count; k++)
+        {
+            int i = k;
+            var r = new RectF(px + 24, top + k * (rh + gap) - _listScroll, pw - 48, rh);
+            if (r.Y < top - 1 || r.Y + r.H > bottom + 1) continue;   // whole rows only
+            var (name, detail, picture) = info(k);
+            bool hover = r.Contains(_mouse);
+            _b.RoundRect(r.X, r.Y, r.W, r.H, 8, hover ? Theme.ButtonHi : Theme.Button);
+            DrawMiniHexes(picture, new RectF(r.X + 8, r.Y + 6, 80, rh - 12));
+            _b.Text(name, r.X + 100, r.Y + 12, 2, Theme.Text);
+            _b.Text(detail, r.X + 100, r.Y + 34, Small, Theme.Dim2);
+            float right = r.X + r.W, by = r.Y + (rh - 26) / 2;
+            if (confirming(k))
+            {
+                // deleting can't be undone, so it takes a second click
+                _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 8, 2, Theme.Fail);
+                const string q = "DELETE FOR GOOD?";
+                _b.Text(q, right - 56 - 56 - 16 - Batch2D.TextWidth(q, Small) - 10, by + 8, Small, Theme.Fail);
+                Button(new RectF(right - 56 - 56 - 10, by, 56, 26), "YES", () => delete(i), scale: Small);
+                Button(new RectF(right - 56, by, 46, 26), "NO", cancelDelete, scale: Small);
+                _buttons.Add((r, cancelDelete));
+                continue;
+            }
+            Button(new RectF(right - 56, by, 46, 26), "DEL", () => askDelete(i), scale: Small);
+            _buttons.Add((r, () => pick(i)));
+        }
+    }
+
+    void DrawBlueprintMenu()
+    {
+        var list = _save.Blueprints;
+        if (_confirmDeleteBp is not null && !list.Contains(_confirmDeleteBp)) _confirmDeleteBp = null;
+        DrawList("BLUEPRINTS", "CLICK ONE TO PLACE IT (R TURNS IT). SHIFT+DRAG AND CTRL+S SAVES A NEW ONE.", "NOTHING SAVED YET.", list.Count,
+            k =>
+            {
+                var bp = list[k];
+                int cells = bp.Cells.Count;
+                string chips = bp.ChipCount > 0 ? $"{bp.ChipCount} CHIP{(bp.ChipCount == 1 ? "" : "S")}, " : "";
+                return (bp.Name, $"{chips}{bp.GateCount} GATE{(bp.GateCount == 1 ? "" : "S")}, {cells} CELL{(cells == 1 ? "" : "S")}",
+                    bp.Cells.Select(c => (new Hex(c.Q, c.R), MiniColor(c.Kind))).ToList());
+            },
+            k => BeginPaste(_save.LoadBlueprint(list[k])),
+            k => ReferenceEquals(_confirmDeleteBp, list[k]),
+            k => _confirmDeleteBp = list[k],
+            k =>
+            {
+                Toast($"Deleted blueprint {list[k].Name}", Theme.Dim2);
+                list.RemoveAt(k);
+                _confirmDeleteBp = null;
+                _save.Write();
+            },
+            () => _confirmDeleteBp = null,
+            () => _showBlueprints = false);
+    }
+
+    void DrawChipMenu()
+    {
+        var list = _save.ChipMenu;
+        DrawList("CHIPS", "CLICK ONE TO PLACE IT (R TURNS IT). SHIFT+DRAG OVER A CIRCUIT AND CTRL+P MAKES A NEW ONE.", "NO CHIPS MADE YET.", list.Count,
+            k =>
+            {
+                var d = list[k];
+                var pic = Enumerable.Range(0, ChipLayout.Parts(d)).Select(j => (ChipLayout.Part(default, 0, j), Theme.Accent)).ToList();
+                return (d.Name, d.Describe().ToUpperInvariant() + "  -  IN: " + string.Join(" ", d.Inputs) + "  OUT: " + string.Join(" ", d.Outputs), pic);
+            },
+            k =>
+            {
+                _placingChip = list[k];
+                _pasting = null;
+                _hasSel = false;
+                _showChips = false;
+            },
+            k => _confirmDeleteChip == list[k].Id,
+            k => _confirmDeleteChip = list[k].Id,
+            k =>
+            {
+                Toast($"Deleted chip {list[k].Name} from the menu (ones on the board stay)", Theme.Dim2);
+                _save.Chips.Remove(list[k].Id);
+                _confirmDeleteChip = null;
+                _save.Write();
+            },
+            () => _confirmDeleteChip = null,
+            () => _showChips = false);
+    }
+
+    void DrawNamePrompt()
+    {
+        _b.Rect(0, 0, _W, _H, new Color4(0, 0, 0, 0.55f));
+        bool chip = _toChip is not null;
+        float pw = MathF.Min(620, _W - 40), ph = 190;
+        float px = (_W - pw) / 2, py = (_H - ph) / 2;
+        _b.RoundRect(px, py, pw, ph, 10, Theme.Panel);
+        _b.RoundRectOutline(px, py, pw, ph, 10, 1, Theme.PanelEdge);
+        _b.Text(chip ? "NAME THE CHIP" : "NAME THE BLUEPRINT", px + 24, py + 22, 3, Theme.Accent);
+        string what = chip ? _toChip!.Describe() : _toSave?.Describe() ?? "";
+        _b.Text(what.ToUpperInvariant(), px + 24, py + 56, Small, Theme.Dim2);
+        var box = new RectF(px + 24, py + 80, pw - 48, 40);
+        _b.RoundRect(box.X, box.Y, box.W, box.H, 6, Theme.Bg);
+        _b.RoundRectOutline(box.X, box.Y, box.W, box.H, 6, 1.5f, Theme.Accent);
+        string text = _naming ?? "";
+        string shown = text + ((int)(_time * 2) % 2 == 0 ? "_" : " ");
+        _b.Text(shown, box.X + 12, box.Y + (box.H - 14) / 2, 2, Theme.Text);
+        string fallback = chip ? $"CHIP {_save.Chips.Count + 1}" : $"BLUEPRINT {_save.Blueprints.Count + 1}";
+        _b.Text($"ENTER SAVES, ESC CANCELS. LEFT EMPTY, IT'S {fallback}. A NAME IN USE IS REPLACED.", px + 24, py + 132, Small, Theme.Dim);
+        Button(new RectF(px + pw - 24 - 100, py + ph - 44, 100, 30), "SAVE", FinishNaming, scale: Small);
+        Button(new RectF(px + pw - 24 - 100 - 10 - 100, py + ph - 44, 100, 30), "CANCEL", () => { _naming = null; _toSave = null; _toChip = null; }, scale: Small);
     }
 
     void DrawLevelMenu()
@@ -1065,8 +1606,9 @@ public sealed class Game
     void ToMenu()
     {
         SaveBoard();
-        _showLevels = false;
-        _painting = _erasing = _panning = false;
+        _showLevels = _showBlueprints = _showChips = false;
+        _naming = null;
+        _painting = _erasing = _panning = _selecting = false;
         _onMenu = true;
         _menuSel = 0;
     }

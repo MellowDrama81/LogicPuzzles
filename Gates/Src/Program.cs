@@ -84,6 +84,8 @@ static class SelfTest
             if (b.Cells.Count != level.Inputs.Length + level.Outputs.Length) { Console.WriteLine($"{level.Id,-8} FAIL terminals overlap"); failed++; }
         }
         failed += BoardTests();
+        failed += BlueprintTests();
+        failed += ChipTests();
         Console.WriteLine(failed == 0 ? "All self-tests passed." : $"{failed} self-test(s) failed.");
         return failed == 0 ? 0 : 1;
     }
@@ -251,6 +253,307 @@ static class SelfTest
         }
         return failed;
     }
+
+    // ------------------------------------------------------------------ blueprints and chips
+
+    static void Link(Board b, Hex a, Hex c)
+    {
+        int s = Board.SideTo(a, c);
+        if (s < 0 || !b.SetLink(a, s, true)) throw new InvalidOperationException($"can't link {a} and {c}");
+    }
+
+    /// <summary>Whether the circuit on b gives f(inputs) for every combination of its n inputs, each from reset.</summary>
+    static bool Table(Board b, int nIn, int nOut, Func<bool[], bool[]> f, int firstIn = 0, int firstOut = 0)
+    {
+        var nl = b.Compile(firstIn + nIn, firstOut + nOut).Netlist;
+        for (int v = 0; v < 1 << nIn; v++)
+        {
+            var ins = new bool[firstIn + nIn];
+            for (int i = 0; i < nIn; i++) ins[firstIn + i] = (v >> (nIn - 1 - i) & 1) == 1;
+            var sim = new Simulator(nl);
+            if (!sim.Settle(ins)) return false;
+            var want = f(ins[firstIn..]);
+            for (int o = 0; o < nOut; o++) if (sim.Output(firstOut + o) != want[o]) return false;
+        }
+        return true;
+    }
+
+    /// <summary>NOT: input, gate, output, linked.</summary>
+    static Board NotBoard()
+    {
+        var b = new Board(0, 0, infinite: true);
+        var g = new Hex(0, 0);
+        b.Cells[g.Neighbor(3)] = new Cell(CellKind.In, Index: 0);
+        b.Cells[g] = new Cell(CellKind.Gate);
+        b.Cells[g.Neighbor(4)] = new Cell(CellKind.Out, Index: 0);
+        Link(b, g, g.Neighbor(3));
+        Link(b, g, g.Neighbor(4));
+        return b;
+    }
+
+    /// <summary>A half adder on one gate: O0 = A xor B (the 01 and 10 outputs joined), O1 = A and B.</summary>
+    static Board HalfAdderBoard()
+    {
+        var b = new Board(0, 0, infinite: true);
+        var g = new Hex(0, 0);
+        b.Cells[g] = new Cell(CellKind.Gate);
+        b.Cells[g.Neighbor(3)] = new Cell(CellKind.In, Index: 0);
+        b.Cells[g.Neighbor(2)] = new Cell(CellKind.In, Index: 1);
+        b.Cells[g.Neighbor(5)] = new Cell(CellKind.Out, Index: 0);
+        b.Cells[g.Neighbor(0)] = new Cell(CellKind.Wire);
+        b.Cells[g.Neighbor(1)] = new Cell(CellKind.Out, Index: 1);
+        foreach (int s in new[] { 3, 2, 5, 0, 1 }) Link(b, g, g.Neighbor(s));
+        Link(b, g.Neighbor(0), g.Neighbor(5));
+        return b;
+    }
+
+    /// <summary>A three-input AND from two gates, the first one's 11 output wired down to the second's B.</summary>
+    static Board And3Board()
+    {
+        var b = new Board(0, 0, infinite: true);
+        var g0 = new Hex(0, 0);
+        var w1 = new Hex(0, 1);
+        var w2 = new Hex(0, 2);
+        var g1 = new Hex(0, 3);
+        b.Cells[g0] = new Cell(CellKind.Gate);
+        b.Cells[g0.Neighbor(3)] = new Cell(CellKind.In, Index: 0);
+        b.Cells[g0.Neighbor(2)] = new Cell(CellKind.In, Index: 1);
+        b.Cells[w1] = new Cell(CellKind.Wire);
+        b.Cells[w2] = new Cell(CellKind.Wire);
+        b.Cells[g1] = new Cell(CellKind.Gate, Rot: 2);           // B on its N side, A on NE, 11 on NW
+        b.Cells[g1.Neighbor(5)] = new Cell(CellKind.In, Index: 2);
+        b.Cells[g1.Neighbor(3)] = new Cell(CellKind.Out, Index: 0);
+        Link(b, g0, g0.Neighbor(3));
+        Link(b, g0, g0.Neighbor(2));
+        Link(b, g0, w1);
+        Link(b, w1, w2);
+        Link(b, w2, g1);
+        Link(b, g1, g1.Neighbor(5));
+        Link(b, g1, g1.Neighbor(3));
+        return b;
+    }
+
+    /// <summary>A board with just the chip (turned rot) and a terminal linked to each of its pins.</summary>
+    static Board ChipBoard(ChipDef d, int rot, out bool pinsApart)
+    {
+        var b = new Board(0, 0, infinite: true);
+        var at = new Hex(2, -1);
+        b.PlaceChip(at, d, rot);
+        for (int i = 0; i < d.Inputs.Count; i++)
+        {
+            var (j, s) = ChipLayout.InputPin(d, rot, i);
+            var ph = ChipLayout.Part(at, rot, j);
+            b.Cells[ph.Neighbor(s)] = new Cell(CellKind.In, Index: i);
+            b.SetLink(ph, s, true);
+        }
+        for (int o = 0; o < d.Outputs.Count; o++)
+        {
+            var (j, s) = ChipLayout.OutputPin(d, rot, o);
+            var ph = ChipLayout.Part(at, rot, j);
+            b.Cells[ph.Neighbor(s)] = new Cell(CellKind.Out, Index: o);
+            b.SetLink(ph, s, true);
+        }
+        // every pin faces a hex of its own, off the chip
+        pinsApart = b.Cells.Count == ChipLayout.Parts(d) + d.Inputs.Count + d.Outputs.Count;
+        return b;
+    }
+
+    static string Name(Cell c) => (c.Kind == CellKind.In ? "I" : "O") + c.Index;
+
+    static readonly Func<bool[], bool[]> Not = x => [!x[0]];
+    static readonly Func<bool[], bool[]> Half = x => [x[0] ^ x[1], x[0] && x[1]];
+    static readonly Func<bool[], bool[]> And3 = x => [x[0] && x[1] && x[2]];
+
+    static int BlueprintTests()
+    {
+        int failed = 0;
+
+        // copy a NOT and paste it beside itself: both work, and the copy's terminals get numbers of their own
+        {
+            var b = NotBoard();
+            var bp = Blueprint.Capture(b, b.Cells.Keys)!;
+            failed += Check("a blueprint copies cells and the links between them", bp.Cells.Count == 3 && bp.GateCount == 1 && Table(Pasted(bp), 1, 1, Not));
+            var at = new Hex(6, -3);
+            failed += Check("a paste over cells it can't replace is blocked", bp.FitAt(b, new Hex(0, 0), sandbox: true) == Blueprint.Fit.Blocked);
+            bool fits = bp.FitAt(b, at, sandbox: true) == Blueprint.Fit.Fits;
+            bp.PasteInto(b, at, sandbox: true);
+            failed += Check("a pasted copy works, its terminals numbered after the board's",
+                fits && b.Cells.Count == 6 && Table(b, 1, 1, Not) && Table(b, 1, 1, Not, firstIn: 1, firstOut: 1));
+
+            // a wire under the paste is replaced, and the wire's other links go with it
+            var c = new Board(0, 0, infinite: true);
+            var w = new Hex(0, 0) + new Hex(0, -1);
+            c.Cells[w] = new Cell(CellKind.Wire);
+            c.Cells[w.Neighbor(4)] = new Cell(CellKind.Wire);
+            Link(c, w, w.Neighbor(4));
+            var bp0 = Blueprint.Capture(NotBoard(), NotBoard().Cells.Keys)!;
+            var rel = bp0.Cells.Keys.First(h => bp0.Cells[h].Kind == CellKind.Out);
+            var at2 = w - rel;
+            bool warn = bp0.FitAt(c, at2, sandbox: true) == Blueprint.Fit.ReplacesWires;
+            bp0.PasteInto(c, at2, sandbox: true);
+            failed += Check("pasting over a wire replaces it and unlinks its neighbours", warn && c.Get(w)!.Kind == CellKind.Out && c.Get(w.Neighbor(4))!.Links == 0 && Table(c, 1, 1, Not));
+        }
+
+        // turned by each of the six steps, a blueprint still works
+        {
+            var bp = Blueprint.Capture(And3Board(), And3Board().Cells.Keys)!;
+            bool ok = true;
+            for (int r = 0; r < 6; r++) ok &= Table(Pasted(bp.Rotated(r)), 3, 1, And3);
+            ok &= bp.Rotated(6).Cells.All(kv => bp.Cells.TryGetValue(kv.Key, out var c) && c == kv.Value);
+            failed += Check("a blueprint works turned any way, and six turns bring it back", ok);
+        }
+
+        // in a level, terminals are left out and chips refused
+        {
+            var lvl = new Board(14, 11);
+            var bp = Blueprint.Capture(NotBoard(), NotBoard().Cells.Keys)!;
+            var at = Hex.FromOffset(6, 5);
+            bool fits = bp.FitAt(lvl, at, sandbox: false) == Blueprint.Fit.Fits;
+            bp.PasteInto(lvl, at, sandbox: false);
+            bool gateOnly = lvl.Cells.Count == 1 && lvl.Cells.Values.Single() is { Kind: CellKind.Gate, Links: 0 };
+            var (def, _) = Blueprint.Package(HalfAdderBoard(), HalfAdderBoard().Cells.Keys, Name);
+            var withChip = Blueprint.Capture(ChipBoard(def!, 0, out _), ChipBoard(def!, 0, out _).Cells.Keys)!;
+            failed += Check("in a level, a paste leaves out terminals and can't hold chips",
+                fits && gateOnly && withChip.FitAt(lvl, at, sandbox: false) == Blueprint.Fit.Blocked);
+        }
+
+        // a level's locked terminals are never copied, and a selection without a whole chip leaves the chip out
+        {
+            var lv = Levels.All()[0];
+            var b = lv.NewBoard();
+            failed += Check("a level's terminals aren't copied", Blueprint.Capture(b, b.Cells.Keys) is null);
+            var (def, _) = Blueprint.Package(And3Board(), And3Board().Cells.Keys, Name);
+            var cb = ChipBoard(def!, 0, out _);
+            var part1 = cb.Cells.First(kv => kv.Value is { Kind: CellKind.Chip, Index: 1 }).Key;
+            var bp = Blueprint.Capture(cb, [part1, part1.Neighbor(2)]);
+            failed += Check("a chip is copied only whole", bp is not null && bp.ChipCount == 0 && bp.Cells.Count == 1);
+        }
+        return failed;
+    }
+
+    /// <summary>A board holding a blueprint pasted at (0, 0).</summary>
+    static Board Pasted(Blueprint bp)
+    {
+        var b = new Board(0, 0, infinite: true);
+        bp.PasteInto(b, new Hex(0, 0), sandbox: true);
+        return b;
+    }
+
+    static int ChipTests()
+    {
+        int failed = 0;
+        failed += Check("the half adder and AND3 boards work", Table(HalfAdderBoard(), 2, 2, Half) && Table(And3Board(), 3, 1, And3));
+
+        var (half, err) = Blueprint.Package(HalfAdderBoard(), HalfAdderBoard().Cells.Keys, Name);
+        failed += Check("a selection with terminals packages into a chip",
+            half is not null && err is null && half.Inputs.SequenceEqual(["I0", "I1"]) && half.Outputs.SequenceEqual(["O0", "O1"]) && half.GateCount == 1);
+        if (half is null) return failed + 1;
+        half.Name = "HALF";
+
+        var noOut = new Board(0, 0, infinite: true);
+        noOut.Cells[new Hex(0, 0)] = new Cell(CellKind.Gate);
+        failed += Check("a chip needs output terminals", Blueprint.Package(noOut, noOut.Cells.Keys, Name).Def is null);
+
+        {
+            bool ok = true, apart = true;
+            for (int r = 0; r < 6; r++)
+            {
+                var b = ChipBoard(half, r, out bool a);
+                apart &= a;
+                ok &= Table(b, 2, 2, Half);
+            }
+            failed += Check("a one-hex chip works like its circuit, turned any way", ok && apart && ChipLayout.Parts(half) == 1);
+        }
+
+        var (and3, _) = Blueprint.Package(And3Board(), And3Board().Cells.Keys, Name);
+        and3!.Name = "AND3";
+        {
+            bool ok = true, apart = true;
+            for (int r = 0; r < 6; r++)
+            {
+                var b = ChipBoard(and3, r, out bool a);
+                apart &= a;
+                ok &= Table(b, 3, 1, And3);
+            }
+            failed += Check("a two-hex chip works, each pin facing a hex of its own", ok && apart && ChipLayout.Parts(and3) == 2);
+        }
+
+        // links only on pins: a wire can't link to a chip side with no pin, and placing drops a wire's other links
+        {
+            var b = new Board(0, 0, infinite: true);
+            var at = new Hex(0, 0);
+            b.Cells[at] = new Cell(CellKind.Wire);
+            b.Cells[at.Neighbor(4)] = new Cell(CellKind.Wire);   // N: no pin on an unturned chip
+            b.Cells[at.Neighbor(3)] = new Cell(CellKind.Wire);   // NW: input 0
+            Link(b, at, at.Neighbor(4));
+            Link(b, at, at.Neighbor(3));
+            b.PlaceChip(at, and3, 0);
+            failed += Check("a chip keeps a wire's links on its pins only",
+                b.Connects(at, 3) && !b.Get(at)!.Linked(4) && !b.Get(at.Neighbor(4))!.Linked(1) && !b.CanLink(at, 4) && b.CanLink(at, 3));
+            b.Remove(ChipLayout.Part(at, 0, 1));
+            failed += Check("erasing any part of a chip erases all of it", b.Cells.Values.All(c => c.Kind == CellKind.Wire) && !b.Get(at.Neighbor(3))!.Linked(0));
+            failed += Check("a chip can't go on a gate", !NotBoard().CanPlaceChip(new Hex(0, 0), half, 0));
+        }
+
+        // a chip made from a board with a chip on it: the inner one is flattened in
+        ChipDef? nested;
+        {
+            var b = ChipBoard(half, 1, out _);
+            (nested, _) = Blueprint.Package(b, b.Cells.Keys, Name);
+            failed += Check("a chip of a chip works", nested is not null && nested.GateCount == 1 && Table(ChipBoard(nested, 3, out _), 2, 2, Half));
+        }
+
+        // a blueprint of a placed chip pastes a working chip
+        {
+            var src = ChipBoard(and3, 4, out _);
+            var bp = Blueprint.Capture(src, src.Cells.Keys)!;
+            var b = Pasted(bp.Rotated(2));
+            failed += Check("a blueprint with a chip in it pastes a working chip", bp.ChipCount == 1 && Table(b, 3, 1, And3));
+        }
+
+        // a clock inside a chip keeps running
+        {
+            var b = new Board(0, 0, infinite: true);
+            var clk = new Hex(0, 0);
+            b.Cells[clk] = new Cell(CellKind.Clock, Index: 1);
+            b.Cells[clk.Neighbor(0)] = new Cell(CellKind.Out, Index: 0);
+            Link(b, clk, clk.Neighbor(0));
+            var (def, e) = Blueprint.Package(b, b.Cells.Keys, Name);
+            failed += Check("a chip with no gates is refused", def is null && e is not null);
+            b.Cells[clk.Neighbor(4)] = new Cell(CellKind.Gate);   // a gate on the side, so there's something to package
+            (def, _) = Blueprint.Package(b, b.Cells.Keys, Name);
+            var sim = new Simulator(ChipBoard(def!, 0, out _).Compile(0, 1).Netlist);
+            string wave = "";
+            for (int i = 0; i < 8; i++) { sim.Step([]); wave += sim.Output(0) ? "1" : "0"; }
+            failed += Check("a clock inside a chip keeps time", wave == "01100110");
+        }
+
+        // save and reload: boards, blueprints and the chips menu keep their chips
+        {
+            var save = new SaveData();
+            save.AddChip(half);
+            save.AddChip(and3);
+            var unused = new ChipDef { Name = "GONE" };
+            save.Register(unused);
+            var board = ChipBoard(half, 2, out _);
+            save.Store(save.For("sandbox"), board);
+            var src = ChipBoard(nested!, 5, out _);
+            save.AddBlueprint(new Blueprint { Name = "BP", Cells = Blueprint.Capture(src, src.Cells.Keys)!.Cells });
+            save.Chips.Remove(and3.Id);   // dropped from the menu, used nowhere
+            var back = SaveData.FromJson(save.ToJson());
+
+            var b = new Board(0, 0, infinite: true);
+            back.LoadInto(back.For("sandbox"), b);
+            var bp = back.LoadBlueprint(back.Blueprints.Single());
+            failed += Check("chips survive saving and loading",
+                back.ChipMenu.Select(d => d.Name).SequenceEqual(["HALF"]) && b.ChipCount == 1 && Table(b, 2, 2, Half)
+                && bp.ChipCount == 1 && Table(Pasted(bp), 2, 2, Half));
+            failed += Check("unused chip definitions aren't kept", back.ChipDefs.Count == 2 && back.Def(unused.Id) is null && back.Def(and3.Id) is null);
+            failed += Check("replacing a chip by name keeps one menu entry", !back.AddChip(new ChipDef { Name = "X" }) && back.AddChip(new ChipDef { Name = "X" }) && back.ChipMenu.Count == 2);
+        }
+        return failed;
+    }
+
 
     static bool Vector2Near(System.Numerics.Vector2 a, System.Numerics.Vector2 b) => (a - b).Length() < 1e-4f;
 }

@@ -40,6 +40,18 @@ Fourteen puzzles from NOT to a full adder, a two-bit comparator, a decoder and a
 
 **SANDBOX** is an open board with no edges. Place inputs and outputs with the IN and OUT tools (5 and 6), and clocks with the CLOCK tool (7). A clock drives its wires by itself: off for half its period, then on, counting steps from the last reset. The number on it is its period in steps (2 to 128, 32 to start with). Click a clock to double its period, or Shift+click to halve it; a drag paints a wire out of it. While a clock is on the board, the simulation keeps running even when everything else has settled.
 
+## Blueprints
+
+Shift+drag a box over part of a circuit to select it: every cell whose middle is in the box (a Shift+click takes one hex). Ctrl+C copies it, Ctrl+X cuts it, Delete erases it and Ctrl+A selects everything. Ctrl+V picks up what was copied: it follows the mouse, R turns it 60° at a time (Shift+R the other way), and each click puts down a copy, until a right-click or Esc. A copy keeps only the links inside it; link it to the rest of the board by dragging wires as usual. It can go on empty hexes, and on wires and crossings, which it replaces (the outline turns amber); it can't go on gates, chips or terminals (red).
+
+Ctrl+S saves the selection as a named **blueprint**. The BLUEPRINTS button or B lists them: click one to place it, DEL (then YES) to delete it. Blueprints are shared by every board. Pasted in a puzzle, a blueprint's inputs, outputs and clocks are left out; in the sandbox, its inputs and outputs are numbered after the ones already there.
+
+## Chips
+
+In the sandbox, a selection with IN and OUT terminals in it can be packaged as a **chip** with Ctrl+P: name it, and it joins the CHIPS menu (the CHIPS button or K). Its inputs are the selected IN terminals and its outputs the OUT terminals, in number order, and it behaves exactly like the circuit it came from: each of its gates takes a step, and any clocks inside keep running. Chips can hold other chips.
+
+A chip is a line of hexes with its inputs down the left side (on each hex's NW side, and the last one's SW side) and its outputs down the right (NE, then the last SE), so each pin faces a hex of its own. One hex holds two inputs and two outputs; each more pin on either side adds a hex. Like a gate, it connects only through links: drag a wire into a pin. R turns it while it's following the mouse. A chip can go on empty hexes, wires and crossings (wires keep the links on its pins). Erasing any part removes the whole chip. Deleting a chip from the menu leaves the ones on boards alone; packaging another under a name in use replaces it in the menu.
+
 ## Build & run
 
 From this folder (requires the .NET 8 SDK and the Vulkan SDK for `glslc`, as for GATE):
@@ -48,10 +60,10 @@ From this folder (requires the .NET 8 SDK and the Vulkan SDK for `glslc`, as for
 dotnet run
 ```
 
-- `dotnet run -- --selftest` runs a reference solution for every level against its tests (within par), and checks hex coordinates, links, crossings and rotation on a real board.
+- `dotnet run -- --selftest` runs a reference solution for every level against its tests (within par), and checks hex coordinates, links, crossings, rotation, clocks, blueprints (copy, paste, turning) and chips (packaging, turning, nesting, saving) on real boards.
 - `dotnet run -- --validate` turns on the Vulkan validation layer.
 
-Progress and boards are saved to `%LOCALAPPDATA%\GatesGame\save.json`; set `GATES_SAVE_PATH` to use another file.
+Progress, boards, blueprints and chips are saved to `%LOCALAPPDATA%\GatesGame\save.json`; set `GATES_SAVE_PATH` to use another file.
 
 ## Controls
 
@@ -63,6 +75,10 @@ Progress and boards are saved to `%LOCALAPPDATA%\GatesGame\save.json`; set `GATE
 | Erase | Right-drag |
 | Pan / zoom | Middle-drag or arrow keys / mouse wheel; Home fits the board |
 | Undo / redo | Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) |
+| Select | Shift+drag (Shift+click for one hex); Ctrl+A all; Esc clears |
+| Copy / cut / paste / delete | Ctrl+C / Ctrl+X / Ctrl+V / Delete; while pasting, R turns it, right-click or Esc stops |
+| Blueprints | Ctrl+S saves the selection; B or BLUEPRINTS lists them |
+| Chips (sandbox) | Ctrl+P packages the selection; K or CHIPS lists them; R turns one while placing |
 | Simulation | Space pauses, `.` steps once while paused, `[` `]` change the speed |
 | Test / levels | T / L; PageUp and PageDown change level |
 | Title screen | M or the MENU button; there, Up/Down and Enter choose, L levels, S sandbox |
