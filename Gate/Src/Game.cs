@@ -97,6 +97,7 @@ public sealed class Game
     long _steps;
 
     float _W, _H;
+    bool _fitPending;
     RectF _board, _side;
     float _t, _gx, _gy, _pr, _termH;   // tile size (px), board origin, pin radius, terminal height
     TileBoard _tiles = null!;
@@ -114,6 +115,10 @@ public sealed class Game
     bool _pressPalette, _gateDragging;
     RectF _paletteIn, _paletteOut;           // ADD INPUT / ADD OUTPUT, on levels where the player places terminals
     bool _pressPalIn, _pressPalOut, _termDragging, _dragOut;
+    // sandbox clocks: input terminals that set themselves. Per input slot, 0 = a plain input, else 1 + its rate
+    readonly List<int> _clock = new();
+    RectF _paletteClock;                     // ADD CLOCK
+    bool _pressPalClock, _dragClock;
     (bool Out, int I)? _pressTerm;           // terminal box under the press
     int _dragTerm = -1;                      // terminal being moved (-1 = a new one)
     (int X, int Y) _termGrab;                // pin cell minus the cell under the mouse
@@ -253,7 +258,9 @@ public sealed class Game
         _showLevels = _showBlueprints = _showSaves = _showChips = false;
         var lv = Level;
         _c = new Circuit(lv.Cols, lv.Rows, lv.Inputs.Length, lv.Outputs.Length);
-        _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height, lv.Infinite, lv.FreeTerminals, lv.Display, lv.Blocks);
+        // every board is infinite: it starts at the level's size and grows as the view pans around
+        _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height, infinite: true, lv.FreeTerminals, lv.Display, lv.Blocks);
+        _clock.Clear();
         if (_save.Circuits.TryGetValue(lv.Id, out var dto))
         {
             EnsureSlotsFor(dto);
@@ -290,6 +297,8 @@ public sealed class Game
             dto.TermIn = _tiles.SerializeTerminals(false);
             dto.TermOut = _tiles.SerializeTerminals(true);
             dto.Displays = _tiles.SerializeDisplays();
+            int nc = _clock.FindLastIndex(c => c > 0) + 1;
+            dto.Clocks = nc > 0 ? _clock.Take(nc).ToList() : null;
         }
         if (_tiles.Infinite)
         {
@@ -356,18 +365,43 @@ public sealed class Game
     }
 
     string InName(int i) => i < Level.Inputs.Length ? Level.Inputs[i] : "I" + i;
+
+    /// <summary>Input slot i's clock rate, or -1 when it's a plain input.</summary>
+    int ClockOf(int i) => i < _clock.Count ? _clock[i] - 1 : -1;
+
+    void SetClock(int i, int rate)
+    {
+        while (_clock.Count <= i) _clock.Add(0);
+        _clock[i] = rate + 1;
+    }
+
+    /// <summary>Steps the circuit n times. Before each step, every clock sets its input from the step count.</summary>
+    void StepSim(int n)
+    {
+        for (int k = 0; k < n; k++)
+        {
+            for (int i = 0; i < _clock.Count && i < _c.Inputs.Length; i++)
+                if (_clock[i] > 0) _c.Inputs[i] = ClockRate.On(_clock[i] - 1, _steps);
+            _c.Step();
+            _steps++;
+        }
+    }
     string OutName(int o) => o < Level.Outputs.Length ? Level.Outputs[o] : "O" + o;
 
     /// <summary>Terminals, then gates, then cells. Saves from before free placement get the old fixed gate layout.</summary>
     void LoadBoard(CircuitDto dto)
     {
         if (_tiles.Infinite && dto.TilesW > 0 && dto.TilesH > 0) _tiles.SetBounds(dto.TilesX, dto.TilesY, dto.TilesW, dto.TilesH);
+        // a save from when puzzle boards had edges: its cells and gates cover the level's board from world (0,0)
+        else if (_tiles.Infinite && dto.Tiles is not null) _tiles.SetBounds(0, 0, _tiles.BaseWidth, _tiles.BaseHeight);
         if (_tiles.FreeTerminals)
         {
             // saves from before terminals could be moved keep them where they were
             if (dto.TermIn is null && dto.TermOut is null) _tiles.PlaceDefaultTerminals();
             else _tiles.LoadTerminals(dto.TermIn, dto.TermOut);
             _tiles.LoadDisplays(dto.Displays);
+            _clock.Clear();
+            if (dto.Clocks is { } clocks) _clock.AddRange(clocks.Select(c => Math.Clamp(c, 0, ClockRate.Count)));
         }
         _tiles.LoadBlocks(dto.Blocks);
         _tiles.LoadChips(dto.Chips);
@@ -624,18 +658,23 @@ public sealed class Game
         int n = (int)Math.Min(_simAcc, 5000);
         _simAcc -= n;
         if (_simAcc > 1) _simAcc = 0;
-        for (int i = 0; i < n; i++) _c.Step();
-        _steps += n;
+        StepSim(n);
     }
 
     // ================================================================== camera (infinite boards)
 
     void RecenterCamera()
     {
-        var lv = Level;
-        _camX = (lv.Width > 0 ? lv.Width : 40) / 2f;
-        _camY = (lv.Height > 0 ? lv.Height : 28) / 2f;
+        _camX = _tiles.BaseWidth / 2f;
+        _camY = _tiles.BaseHeight / 2f;
         _zoom = 22;
+        _fitPending = _W <= 0;   // the window's size isn't known yet: fit on the first layout
+        if (_inSandbox || _W <= 0) return;
+        // a puzzle: zoom so its starting board and the terminal boxes on both sides fit below the palette
+        float bw = _W - SideW, bh = _H - TopH - BottomH - PaletteH;
+        float cellsW = _tiles.BaseWidth + 2 * (TileBoard.TermCells + 2), cellsH = _tiles.BaseHeight + 2;
+        _zoom = Math.Clamp(MathF.Min(bw / cellsW, bh / cellsH), MinZoom, MaxZoom);
+        _camY -= PaletteH / 2 / _zoom;
     }
 
     void UpdateCamera(double dt)
@@ -675,9 +714,10 @@ public sealed class Game
     void Layout()
     {
         _board = new RectF(0, TopH, _W - SideW, _H - TopH - BottomH);
+        if (_fitPending && _W > 0) RecenterCamera();
         _side = new RectF(_W - SideW, TopH, SideW, _H - TopH - BottomH);
         _palette = new RectF(_board.X + 14, _board.Y + 10, 190, PaletteH - 16);
-        _paletteIn = _paletteOut = _paletteDisp = _paletteRom = _paletteScreen = default;
+        _paletteIn = _paletteOut = _paletteDisp = _paletteRom = _paletteScreen = _paletteClock = default;
         _bpButton = new RectF(_board.Right - 14 - 180, _palette.Y, 180, _palette.H);
         _chipButton = _inSandbox ? new RectF(_bpButton.X, _bpButton.Bottom + 8, _bpButton.W, _palette.H) : default;
         if (Level.FreeTerminals)
@@ -686,7 +726,8 @@ public sealed class Game
             float W(string label) => 58 + Batch2D.TextWidth(label, 2);
             _paletteIn = new RectF(_palette.Right + 10, _palette.Y, W("ADD INPUT"), _palette.H);
             _paletteOut = new RectF(_paletteIn.Right + 10, _palette.Y, W("ADD OUTPUT"), _palette.H);
-            _paletteDisp = new RectF(_paletteOut.Right + 10, _palette.Y, W("ADD DISPLAY"), _palette.H);
+            _paletteClock = new RectF(_paletteOut.Right + 10, _palette.Y, W("ADD CLOCK"), _palette.H);
+            _paletteDisp = new RectF(_paletteClock.Right + 10, _palette.Y, W("ADD DISPLAY"), _palette.H);
             // ROM and SCREEN: a small icon, the name and the size the next one will have
             float WB(string label) => 40 + MathF.Max(Batch2D.TextWidth(label, 2), Batch2D.TextWidth("64X64", 2));
             _paletteRom = new RectF(_paletteDisp.Right + 10, _palette.Y, WB("ROM"), _palette.H);
@@ -1021,6 +1062,7 @@ public sealed class Game
             _pressPalette = _palette.Contains(_mouse);
             _pressPalIn = _paletteIn.Contains(_mouse);
             _pressPalOut = _paletteOut.Contains(_mouse);
+            _pressPalClock = _paletteClock.Contains(_mouse);
             _pressGate = _press.Kind == PinKind.None ? GateAt(_mouse) : -1;
             _pressTerm = _press.Kind == PinKind.None ? TerminalAt(_mouse) : null;
             _pressPalDisp = _paletteDisp.Contains(_mouse);
@@ -1148,7 +1190,7 @@ public sealed class Game
             if (_pressPalette || _pressGate >= 0) BeginGateDrag();
             else if (_pressPalDisp || _pressDisp >= 0) BeginDispDrag();
             else if (_pressPalRom || _pressPalScreen || _pressBlock >= 0) BeginBlockDrag();
-            else if (_pressPalIn || _pressPalOut || _pressTerm is not null) BeginTermDrag();
+            else if (_pressPalIn || _pressPalOut || _pressPalClock || _pressTerm is not null) BeginTermDrag();
             else BeginPaint();
         }
         if (_painting) PaintTo(TileAt(_mouse));
@@ -1326,6 +1368,7 @@ public sealed class Game
         else
         {
             _dragOut = _pressPalOut;
+            _dragClock = _pressPalClock;   // a clock is an input terminal that sets itself
             _dragTerm = -1;
             if (_tiles.FreeTerminalSlot(_dragOut) < 0)
                 GrowTerminals(_dragOut ? _c.Inputs.Length : Math.Max(4, _c.Inputs.Length * 2),
@@ -1346,7 +1389,7 @@ public sealed class Game
         return (pin, ok);
     }
 
-    bool OverPalette(Vector2 m) => _palette.Contains(m) || _paletteIn.Contains(m) || _paletteOut.Contains(m) || _paletteDisp.Contains(m) ||
+    bool OverPalette(Vector2 m) => _palette.Contains(m) || _paletteIn.Contains(m) || _paletteOut.Contains(m) || _paletteClock.Contains(m) || _paletteDisp.Contains(m) ||
                                    _paletteRom.Contains(m) || _paletteScreen.Contains(m);
 
     void DropTerm()
@@ -1370,6 +1413,13 @@ public sealed class Game
         if (_dragTerm >= 0 && _tiles.PinCell(TermPin(_dragOut, i)) is var (px, py, _) && (px, py) == pin) return;
         PushUndo();
         _tiles.PlaceTerminal(_dragOut, i, pin.X, pin.Y);
+        if (_dragTerm < 0 && !_dragOut)
+        {
+            // a new input from ADD INPUT or ADD CLOCK: its slot may have been a clock before
+            if (_dragClock) SetClock(i, ClockRate.Default);
+            else if (ClockOf(i) >= 0) _clock[i] = 0;
+            _c.Inputs[i] = false;
+        }
         Changed();
     }
 
@@ -1602,7 +1652,17 @@ public sealed class Game
     void RemoveTerminal(bool output, int i)
     {
         _tiles.RemoveTerminal(output, i);
-        if (!output) _c.Inputs[i] = false;
+        if (output) return;
+        _c.Inputs[i] = false;
+        if (i < _clock.Count) _clock[i] = 0;
+    }
+
+    /// <summary>A click on a clock: slower, or faster with Shift, wrapping round.</summary>
+    void CycleClock(int i)
+    {
+        PushUndo();
+        SetClock(i, (ClockOf(i) + (ShiftDown() ? -1 : 1) + ClockRate.Count) % ClockRate.Count);
+        ContentChanged();
     }
 
     /// <summary>Takes a gate off the board and forgets its fixed values, so its slot comes back fresh.</summary>
@@ -1694,6 +1754,8 @@ public sealed class Game
             fixedPins[_press.Pin] = !fixedPins[_press.Pin];
             Changed();
         }
+        else if (_press.Kind == PinKind.LevelIn && ClockOf(_press.Index) >= 0) CycleClock(_press.Index);
+        else if (_pressTerm is { Out: false } clock && ClockOf(clock.I) >= 0) CycleClock(clock.I);
         else if (_press.Kind == PinKind.LevelIn)
         {
             _c.Inputs[_press.Index] = !_c.Inputs[_press.Index];
@@ -1791,7 +1853,7 @@ public sealed class Game
             case Key.T when !ctrl:
             case Key.Enter: RunTests(); break;
             case Key.Space: _paused = !_paused; break;
-            case Key.S when _paused && !ctrl: _c.Step(); _steps++; break;
+            case Key.S when _paused && !ctrl: StepSim(1); break;
             case Key.R when !ctrl: ResetSim(); break;
             case Key.Home when _tiles.Infinite: RecenterCamera(); break;
             case Key.Escape:
@@ -1939,6 +2001,7 @@ public sealed class Game
         {
             DrawTermPalette(_paletteIn, false);
             DrawTermPalette(_paletteOut, true);
+            DrawClockPalette(_paletteClock);
             DrawDisplayPalette(_paletteDisp);
             DrawBlockPalette(_paletteRom, BlockKind.Rom);
             DrawBlockPalette(_paletteScreen, BlockKind.Screen);
@@ -1980,7 +2043,48 @@ public sealed class Game
             return;
         }
         _b.Text(output ? "ADD OUTPUT" : "ADD INPUT", tx, r.Y + 7, 2, Theme.Text);
-        _b.Text($"{_tiles.PlacedTerminals(output)} PLACED", tx, r.Y + r.H - 17, 2, Theme.Dim2);
+        int placed = _tiles.PlacedTerminals(output) - (output ? 0 : PlacedClocks());   // clocks have their own count
+        _b.Text($"{placed} PLACED", tx, r.Y + r.H - 17, 2, Theme.Dim2);
+    }
+
+    int PlacedClocks() => Enumerable.Range(0, _c.Inputs.Length).Count(i => ClockOf(i) >= 0 && _tiles.IsTerminalPlaced(false, i));
+
+    /// <summary>A square wave in a box w wide and 2h tall, centred on cy: low, up, high, down, low.</summary>
+    void DrawWave(float x, float cy, float w, float h, float t, Color4 col)
+    {
+        if (w <= 0) return;
+        float q = w / 4;
+        Span<Vector2> pts = stackalloc Vector2[6]
+        {
+            new(x, cy + h), new(x + q, cy + h), new(x + q, cy - h),
+            new(x + 3 * q, cy - h), new(x + 3 * q, cy + h), new(x + w, cy + h),
+        };
+        _b.Polyline(pts, t, col);
+    }
+
+    /// <summary>ADD CLOCK: drag from it to place a clock, an input that switches itself on and off.</summary>
+    void DrawClockPalette(RectF r)
+    {
+        bool hover = r.Contains(_mouse) && !Overlay && !_painting;
+        bool dropRemoves = hover && ((_termDragging && _dragTerm >= 0) || (_gateDragging && _dragGate >= 0));
+        _b.RoundRect(r.X, r.Y, r.W, r.H, 6, dropRemoves ? Theme.Fail.WithAlpha(0.25f) : hover ? Theme.ButtonHi : Theme.Panel);
+        _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 1.5f, dropRemoves ? Theme.Fail : Theme.PanelEdge);
+
+        // a little terminal box with a wave in it and its pin on the right
+        float bw = 26, bh = 16, ix = r.X + 10, iy = r.Y + (r.H - bh) / 2;
+        _b.RoundRect(ix, iy, bw, bh, 3, Theme.Panel);
+        _b.RoundRectOutline(ix, iy, bw, bh, 3, 1.5f, Theme.Accent);
+        DrawWave(ix + 4, iy + bh / 2, bw - 8, 3.5f, 1.5f, Theme.Accent);
+        _b.Circle(ix + bw, iy + bh / 2, 2.5f, Theme.PinOff);
+
+        float tx = ix + bw + 10;
+        if (dropRemoves)
+        {
+            _b.Text("REMOVE", tx, r.Y + r.H / 2 - 7, 2, Theme.Fail);
+            return;
+        }
+        _b.Text("ADD CLOCK", tx, r.Y + 7, 2, Theme.Text);
+        _b.Text($"{PlacedClocks()} PLACED", tx, r.Y + r.H - 17, 2, Theme.Dim2);
     }
 
     /// <summary>ADD DISPLAY: drag from it to place an 8-segment display; drop a display on it to remove it.</summary>
@@ -2192,11 +2296,9 @@ public sealed class Game
         }
         if (want is not null)
         {
-            // the wanted number, outside the board's right edge beside the displays (wires use the cells around them)
+            // the wanted number, just right of the displays, half their height
             var r = PuzzleDisplayRect(0);
-            // n digits take h * (0.55n + 0.45(n-1)); shrink them to the room between the board and the sidebar
-            float x = _gx + _tiles.Width * _t + 12, room = _board.Right - 8 - x;
-            float h = MathF.Max(0, MathF.Min(MathF.Min(r.H * 0.5f, 90), room / (n - 0.45f))), w = h * 0.55f;
+            float x = PuzzleDisplayRect(n - 1).Right + _t, h = r.H * 0.5f, w = h * 0.55f;
             _b.Text("WANT", x, r.Y, 1.5f, all ? Theme.Pass : Theme.Fail);
             for (int d = 0; d < n; d++)
             {
@@ -2362,6 +2464,12 @@ public sealed class Game
         _b.Polyline(path, MathF.Max(1.5f, _t * 0.1f), pathOn ? Theme.On : (active ? Theme.WireOff : Theme.PanelEdge));
     }
 
+    string ClockHover(int i)
+    {
+        int half = ClockRate.HalfPeriod(ClockOf(i));
+        return $"Clock = {(_c.Inputs[i] ? 1 : 0)}: {half} steps off, {half} on, from the last reset. Click: slower, Shift+click: faster.";
+    }
+
     void DrawInputTerminal(int i)
     {
         var r = InTerm(i);
@@ -2369,6 +2477,16 @@ public sealed class Game
         bool hover = r.Contains(_mouse) && !_painting && !Overlay;
         _b.RoundRect(r.X, r.Y, r.W, r.H, 6, hover ? Theme.ButtonHi : Theme.Panel);
         _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 2, on ? Theme.On : Theme.PanelEdge);
+        if (ClockOf(i) is var rate and >= 0)
+        {
+            // a clock: a square wave, lit while it's on, and its period in steps
+            string period = ClockRate.Period(rate).ToString();
+            float ty = r.Center.Y - 3.5f * _ts;
+            float wx0 = r.X + 6 * _ts, wx1 = r.Right - 7 * _ts - Batch2D.TextWidth(period, _ts);
+            DrawWave(wx0, r.Center.Y, wx1 - wx0, 3.5f * _ts, MathF.Max(1.5f, _ts), on ? Theme.On : Theme.Accent);
+            _b.Text(period, r.Right - 5 * _ts - Batch2D.TextWidth(period, _ts), ty, _ts, on ? Theme.On : Theme.Dim2);
+            return;
+        }
         _b.Text(InName(i), r.X + 5 * _ts, r.Center.Y - 3.5f * _ts, _ts, Theme.Accent);
         string v = on ? "1" : "0";
         _b.Text(v, r.Right - 13 * _ts, r.Center.Y - 3.5f * _ts, _ts, on ? Theme.On : Theme.Dim);
@@ -2429,7 +2547,7 @@ public sealed class Game
             ("CLEAR", ClearBoard, true),
             ("RESET", ResetSim, true),
             (_paused ? "PLAY" : "PAUSE", () => _paused = !_paused, true),
-            ("STEP", () => { _c.Step(); _steps++; }, _paused),
+            ("STEP", () => StepSim(1), _paused),
             ($"SPEED {Speeds[_speed]}/S", () => _speed = (_speed + 1) % Speeds.Length, true),
         });
         float x = _W - 16;
@@ -2702,7 +2820,9 @@ public sealed class Game
             case PinKind.GateOut:
                 return "Gate output. Drag from here to paint a wire. Right-click disconnects.";
             case PinKind.LevelIn:
-                return $"Input {InName(p.Index)} = {(_c.Inputs[p.Index] ? 1 : 0)}. Click to toggle, drag to paint a wire.";
+                return ClockOf(p.Index) >= 0
+                    ? ClockHover(p.Index) + " Drag to paint a wire."
+                    : $"Input {InName(p.Index)} = {(_c.Inputs[p.Index] ? 1 : 0)}. Click to toggle, drag to paint a wire.";
             case PinKind.LevelOut:
                 return _tiles.DisplayOutputs
                     ? $"Display segment {OutName(p.Index)} = {(_c.OutputValue(p.Index) ? 1 : 0)}. Paint a wire to it from a gate output; the test table shows which segments each number lights."
@@ -2729,7 +2849,9 @@ public sealed class Game
         if (TerminalAt(_mouse) is { } term)
             return term.Out
                 ? $"Output {OutName(term.I)} = {(_c.OutputValue(term.I) ? 1 : 0)}. Drag to move it, right-click to remove it."
-                : $"Input {InName(term.I)} = {(_c.Inputs[term.I] ? 1 : 0)}. Click to toggle, drag to move, right-click to remove.";
+                : ClockOf(term.I) >= 0
+                    ? ClockHover(term.I) + " Drag to move, right-click to remove."
+                    : $"Input {InName(term.I)} = {(_c.Inputs[term.I] ? 1 : 0)}. Click to toggle, drag to move, right-click to remove.";
 
         if (ChipAt(_mouse) is var chip and >= 0)
         {

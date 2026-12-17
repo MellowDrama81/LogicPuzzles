@@ -68,8 +68,14 @@ sealed class TileBoard
     /// <summary>
     /// Each puzzle display's box top-left cell: side by side, the last two cells in from the board's right edge,
     /// two cells down from its top. Display k shows outputs 8k..8k+7, so the first display is the leftmost digit.
+    /// In array coordinates (they shift when an infinite board grows left or up).
     /// </summary>
-    public (int X, int Y)[] PuzzleDisplays { get; } = [];
+    public (int X, int Y)[] PuzzleDisplays => _puzzleDisp.Select(p => (p.X - OX, p.Y - OY)).ToArray();
+    /// <summary>The puzzle displays' box top-left cells in world coordinates.</summary>
+    readonly (int X, int Y)[] _puzzleDisp = [];
+    /// <summary>The board's starting size: world cells [0, BaseWidth) x [0, BaseHeight), where fixed terminals sit on the edges.</summary>
+    public int BaseWidth { get; }
+    public int BaseHeight { get; }
     /// <summary>Each placed display's box top-left cell in world coordinates, or null when it isn't on the board.</summary>
     (int X, int Y)?[] _dispPos = [];
     /// <summary>What each display pin reads after <see cref="Compile"/>: [display][segment].</summary>
@@ -144,7 +150,7 @@ sealed class TileBoard
             _blocks.Add(new BoardBlock { Mem = mem, Pos = (lb.X, lb.Y), Locked = true });
         }
         FreeTerminals = freeTerminals && infinite;
-        DisplayOutputs = displayOutputs && outputs > 0 && outputs % DispPins == 0 && !infinite;
+        DisplayOutputs = displayOutputs && outputs > 0 && outputs % DispPins == 0 && !freeTerminals;
         Cols = cols;
         Rows = rows;
         Gap = gap;
@@ -154,6 +160,8 @@ sealed class TileBoard
         Infinite = infinite;
         int w = width > 0 ? Math.Max(width, MinSide) : 2 * MarginX + cols * Pitch - gap;
         int h = height > 0 ? Math.Max(height, MinSide) : 2 * MarginY + rows * Pitch - gap;
+        BaseWidth = w;
+        BaseHeight = h;
 
         _inPos = new (int X, int Y)?[inputs];
         _outPos = new (int X, int Y)?[outputs];
@@ -166,10 +174,10 @@ sealed class TileBoard
             // the outputs are the pin cells of displays on the board, side by side two cells in from the right edge and
             // the top, so the wires to their pins (all on the bottom) have most of the board's height to fan out in
             int n = outputs / DispPins;
-            PuzzleDisplays = Enumerable.Range(0, n).Select(k => (w - 2 - (n - k) * DispW, 2)).ToArray();
+            _puzzleDisp = Enumerable.Range(0, n).Select(k => (w - 2 - (n - k) * DispW, 2)).ToArray();
             _defaultOut = Enumerable.Range(0, outputs).Select(o =>
             {
-                var (bx, by) = PuzzleDisplays[o / DispPins];
+                var (bx, by) = _puzzleDisp[o / DispPins];
                 var (x, y, _) = DisplayPinCell(bx, by, o % DispPins);
                 return (x, y);
             }).ToArray();
@@ -868,7 +876,8 @@ sealed class TileBoard
             // terminal boxes sit on the grid, beside each terminal's pin cell
             for (int i = 0; i < _inPos.Length; i++)
                 if (_inPos[i] is { } p) BlockRect(TerminalBox(false, p.X - OX, p.Y - OY), InOwner(i));
-            for (int o = 0; o < _outPos.Length; o++)
+            // (a puzzle display's outputs are its pins: they have no terminal boxes)
+            for (int o = 0; o < _outPos.Length && !DisplayOutputs; o++)
                 if (_outPos[o] is { } p) BlockRect(TerminalBox(true, p.X - OX, p.Y - OY), OutOwner(o));
             for (int d = 0; d < _dispPos.Length; d++)
                 if (_dispPos[d] is { } p) BlockRect((p.X - OX, p.Y - OY, DispW, DispH), DispOwner(d));
@@ -1449,6 +1458,7 @@ sealed class TileBoard
             if (gx >= 0) Add(gx - 1, gy - 1, gx + Body, gy + Body);
         foreach (var p in _dispPos)
             if (p is { } q) Add(q.X - OX, q.Y - OY, q.X - OX + DispW - 1, q.Y - OY + DispH);
+        foreach (var (dx, dy) in _puzzleDisp) Add(dx - OX, dy - OY, dx - OX + DispW - 1, dy - OY + DispH);
         foreach (var blk in _blocks)
             if (blk.Pos is { } q)
             {

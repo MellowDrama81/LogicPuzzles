@@ -23,6 +23,17 @@ public sealed class ChipPlacement
     public int Y { get; set; }
 }
 
+/// <summary>
+/// A clock's rate: it stays off, then on, for <see cref="HalfPeriod"/> steps each, counting steps from the last reset.
+/// </summary>
+public static class ClockRate
+{
+    public const int Count = 7, Default = 4;
+    public static int HalfPeriod(int rate) => 1 << Math.Clamp(rate, 0, Count - 1);
+    public static int Period(int rate) => 2 * HalfPeriod(rate);
+    public static bool On(int rate, long step) => step / HalfPeriod(rate) % 2 == 1;
+}
+
 /// <summary>Wiring of one circuit, used for saving and for undo.</summary>
 public sealed class CircuitDto
 {
@@ -61,6 +72,11 @@ public sealed class CircuitDto
     public List<string>? Seq { get; set; }
     /// <summary>The sequence resets the circuit before every row (null = keeps state, like a sequential level).</summary>
     public bool? SeqReset { get; set; }
+    /// <summary>
+    /// Sandbox clocks: per input slot, 0 for a plain input or 1 + its rate (see <see cref="ClockRate"/>) for a clock,
+    /// which sets itself. Null when there are none.
+    /// </summary>
+    public List<int>? Clocks { get; set; }
     public static CircuitDto From(Circuit c)
     {
         var dto = new CircuitDto { Cols = c.Cols, Rows = c.Rows, Drivers = new(), Outputs = new() };

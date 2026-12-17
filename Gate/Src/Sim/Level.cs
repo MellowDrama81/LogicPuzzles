@@ -28,13 +28,15 @@ public sealed class Level
     public required int Cols { get; init; }
     public required int Rows { get; init; }
     public int Par { get; init; }
-    /// <summary>Board size in cells. 0 = size it to fit Cols x Rows gates with <see cref="Gap"/> cells between them.</summary>
+    /// <summary>
+    /// Starting board size in cells, with the terminals on its left and right edges. Every board has no edges
+    /// beyond that: it grows as the player pans around. 0 = size it to fit Cols x Rows gates with <see cref="Gap"/>
+    /// cells between them.
+    /// </summary>
     public int Width { get; init; }
     public int Height { get; init; }
     /// <summary>Free cells between gates, used only to size a board whose Width/Height aren't set.</summary>
     public int Gap { get; init; } = 4;
-    /// <summary>The board has no edges: it starts at Width x Height and grows as the player pans around.</summary>
-    public bool Infinite { get; init; }
     public int MaxGates => Cols * Rows;
     /// <summary>No gate limit: Cols x Rows is only the starting number of slots, and more are added as needed.</summary>
     public bool UnlimitedGates { get; init; }
@@ -42,7 +44,7 @@ public sealed class Level
     public bool FreeTerminals { get; init; }
     /// <summary>Sequential levels keep state between test rows (no reset), so memory matters.</summary>
     public bool Sequential { get; init; }
-    /// <summary>The level's eight outputs are the segments of an 8-segment display (a b c d e f g dp), fixed on the right edge.</summary>
+    /// <summary>The level's eight outputs are the segments of an 8-segment display (a b c d e f g dp), fixed at the top right of the starting board.</summary>
     public bool Display { get; init; }
     /// <summary>ROMs (read-only inputs) and screens (write-only outputs) locked on the board.</summary>
     public List<LevelBlock> Blocks { get; init; } = new();
@@ -383,6 +385,6 @@ public static class Levels
     {
         Id = "sandbox", Name = "SANDBOX",
         Description = "No goals, no tests. An endless board to build whatever you like: oscillators, counters, adders...\n\nA wire fed by several outputs is on when any of them is (wired-OR).\n\nPan with the middle mouse button or the arrow keys, zoom with the mouse wheel, Home to recenter.",
-        Inputs = ["I0", "I1", "I2", "I3"], Outputs = ["O0", "O1", "O2", "O3"], Cols = 8, Rows = 8, Par = 0, Width = 40, Height = 28, Infinite = true, UnlimitedGates = true, FreeTerminals = true,
+        Inputs = ["I0", "I1", "I2", "I3"], Outputs = ["O0", "O1", "O2", "O3"], Cols = 8, Rows = 8, Par = 0, Width = 40, Height = 28, UnlimitedGates = true, FreeTerminals = true,
     };
 }

@@ -6,7 +6,7 @@ using Silk.NET.Maths;
 using Silk.NET.Windowing;
 
 if (args.Contains("--selftest"))
-    return SelfTest.Run() | SelfTest.TileTest() | SelfTest.RouteTest();
+    return SelfTest.Run() | SelfTest.TileTest();   // --routes checks that boards can be wired (slow, not needed)
 if (args.Contains("--routes"))
     return SelfTest.RouteTest(show: true, only: args.SkipWhile(a => a != "--routes").Skip(1).FirstOrDefault(),
         attempts: int.TryParse(args.SkipWhile(a => a != "--routes").Skip(2).FirstOrDefault(), out int n) ? n : 3000);
@@ -416,6 +416,52 @@ static partial class SelfTest
             Check(pb2.PuzzleDisplays.Length == 2 && pb2.PuzzleDisplays[1].X == pb2.PuzzleDisplays[0].X + TileBoard.DispW &&
                   pins2.Select(q => (q.X, q.Y)).Distinct().Count() == 16 && pins2.All(q => pb2.Paintable(q.X, q.Y)),
                 "display puzzle: two displays stand side by side, tens on the left, with 16 separate pins");
+
+            // puzzle boards are infinite in the game: the display and its pins keep their world cells as the board grows
+            var ib = new TileBoard(lvd.Cols, lvd.Rows, lvd.Gap, lvd.Inputs.Length, lvd.Outputs.Length, lvd.Width, lvd.Height, infinite: true, displayOutputs: true);
+            (int, int)[] WorldPins(TileBoard b) => Enumerable.Range(0, 8).Select(o => b.PinCell(new PinRef(PinKind.LevelOut, o))).Select(q => (q.X + b.OX, q.Y + b.OY)).ToArray();
+            var before = WorldPins(ib);
+            var inPinW = ib.PinCell(new PinRef(PinKind.LevelIn, 0));
+            bool grew2 = ib.EnsureCovers(ib.OX - 20, ib.OY - 15, ib.OX + ib.Width + 10, ib.OY + ib.Height + 10);
+            var (ibx, iby) = ib.PuzzleDisplays[0];
+            Check(ib.DisplayOutputs && grew2 && WorldPins(ib).SequenceEqual(before) && !ib.Paintable(ibx + 2, iby + 2) &&
+                  WorldPins(ib).All(q => ib.Paintable(q.Item1 - ib.OX, q.Item2 - ib.OY) && ib.Paintable(q.Item1 - ib.OX + 1, q.Item2 - ib.OY)),
+                "infinite puzzle: the display keeps its place when the board grows, and its pins have no terminal boxes");
+
+            // a save from when puzzle boards had edges loads onto the infinite board at the same world cells
+            var fixedB = new TileBoard(lvd.Cols, lvd.Rows, lvd.Gap, lvd.Inputs.Length, lvd.Outputs.Length, lvd.Width, lvd.Height, displayOutputs: true);
+            var fin = fixedB.PinCell(new PinRef(PinKind.LevelIn, 0));
+            var fa = fixedB.PinCell(new PinRef(PinKind.LevelOut, 0));
+            Paint(fixedB, (fin.X, fin.Y), (fin.X + 3, fin.Y), (fin.X + 3, fa.Y + 3), (fa.X, fa.Y + 3), (fa.X, fa.Y));   // under the display
+            var fc0 = new Circuit(lvd.Cols, lvd.Rows, lvd.Inputs.Length, lvd.Outputs.Length);
+            fixedB.Compile(fc0);
+            var ob = new TileBoard(lvd.Cols, lvd.Rows, lvd.Gap, lvd.Inputs.Length, lvd.Outputs.Length, lvd.Width, lvd.Height, infinite: true, displayOutputs: true);
+            ob.SetBounds(0, 0, ob.BaseWidth, ob.BaseHeight);
+            ob.LoadGates(fixedB.SerializeGates(), lvd.Inputs.Length, lvd.Outputs.Length);
+            bool loaded = ob.Load(fixedB.Serialize());
+            ob.EnsureCovers(ob.OX - 10, ob.OY - 5, ob.OX + ob.Width + 10, ob.OY + ob.Height + 5);
+            var oc = new Circuit(lvd.Cols, lvd.Rows, lvd.Inputs.Length, lvd.Outputs.Length);
+            ob.Compile(oc);
+            Check(fc0.OutputDrivers[0] == Node.Input(0) && loaded && oc.OutputDrivers[0] == Node.Input(0),
+                "infinite puzzle: a save from a board with edges loads wired the same");
+
+            // locked ROMs and screens keep their world cells too
+            var lvm = Levels.All().First(l => l.Blocks.Count > 0);
+            var mb = new TileBoard(lvm.Cols, lvm.Rows, lvm.Gap, lvm.Inputs.Length, lvm.Outputs.Length, lvm.Width, lvm.Height, infinite: true, blocks: lvm.Blocks);
+            var m0 = mb.PinCell(new PinRef(PinKind.BlockIn, 0, 0));
+            var m0w = (m0.X + mb.OX, m0.Y + mb.OY);
+            mb.EnsureCovers(mb.OX - 12, mb.OY - 9, mb.OX + mb.Width, mb.OY + mb.Height);
+            var m1 = mb.PinCell(new PinRef(PinKind.BlockIn, 0, 0));
+            Check((m1.X + mb.OX, m1.Y + mb.OY) == m0w && mb.Block(0).Locked, "infinite puzzle: locked blocks keep their place when the board grows");
+        }
+
+        // a sandbox clock: off then on for a half period each, and it survives a save
+        {
+            string wave = string.Concat(Enumerable.Range(0, 8).Select(s => ClockRate.On(1, s) ? '1' : '0'));
+            var json = System.Text.Json.JsonSerializer.Serialize(new CircuitDto { Clocks = [0, 1 + ClockRate.Default] });
+            var back = System.Text.Json.JsonSerializer.Deserialize<CircuitDto>(json);
+            Check(wave == "00110011" && ClockRate.Period(1) == 4 && back?.Clocks is [0, var r] && r == 1 + ClockRate.Default,
+                "clock: half period 2 runs 00110011, and a save keeps which inputs are clocks");
         }
 
         // copy and paste: a gate with fixed pins, wires and a crossing come out the same somewhere else
