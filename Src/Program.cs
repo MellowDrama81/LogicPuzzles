@@ -13,6 +13,8 @@ if (args.Contains("--routes"))
 if (args.Contains("--pars"))
     return SelfTest.ParCheck(args.SkipWhile(a => a != "--pars").Skip(1).FirstOrDefault(),
         int.TryParse(args.SkipWhile(a => a != "--pars").Skip(2).FirstOrDefault(), out int secs) ? secs : 120);
+if (args.Contains("--convert-save"))
+    return SelfTest.ConvertSave();
 if (args.Contains("--seed-solutions"))
     return SelfTest.SeedSolutions(args.SkipWhile(a => a != "--seed-solutions").Skip(1).FirstOrDefault());
 
@@ -153,8 +155,9 @@ static partial class SelfTest
             if (cross)
             {
                 Check(!t.CanPlace(1, origin.X + 1, origin.Y + 1, nIn, nOut), "placement: gates can't overlap");
-                Check(!t.CanPlace(1, origin.X + 3, origin.Y, nIn, nOut), "placement: body can't cover another gate's pin cell");
-                Check(t.CanPlace(1, origin.X + 4, origin.Y, nIn, nOut), "placement: two pins may share a cell");
+                // gate 0's output pin cell is just right of its body; a second gate starting there would cover it
+                Check(!t.CanPlace(1, origin.X + TileBoard.Body, origin.Y, nIn, nOut), "placement: body can't cover another gate's pin cell");
+                Check(t.CanPlace(1, origin.X + TileBoard.Body + 1, origin.Y, nIn, nOut), "placement: pin cells may sit side by side");
             }
 
             var inA = t.PinCell(new PinRef(PinKind.LevelIn, 0));
@@ -185,10 +188,15 @@ static partial class SelfTest
                 copy.LoadGates(t.SerializeGates(), nIn, nOut);
                 Check(copy.Load(t.Serialize()) && copy.Serialize() == t.Serialize()
                       && copy.SerializeGates().SequenceEqual(t.SerializeGates()), "serialize round trip");
-                int wires = copy.WiresUnder(origin.X + 2, origin.Y + 4);
-                Check(wires > 0 && copy.CanPlace(1, origin.X + 2, origin.Y + 4, nIn, nOut), $"placement: allowed over wires ({wires} under it)");
-                copy.Place(1, origin.X + 2, origin.Y + 4);
-                Check(copy.WiresUnder(origin.X + 2, origin.Y + 4) == 0, "placement: wires under the gate are cleared");
+                // somewhere a second gate fits on top of wires
+                (int X, int Y) spot = (-1, -1);
+                int wires = 0;
+                for (int sy = 1; sy < copy.Height && spot.X < 0; sy++)
+                    for (int sx = 1; sx < copy.Width && spot.X < 0; sx++)
+                        if (copy.WiresUnder(sx, sy) > 0 && copy.CanPlace(1, sx, sy, nIn, nOut)) { spot = (sx, sy); wires = copy.WiresUnder(sx, sy); }
+                Check(spot.X >= 0, $"placement: allowed over wires ({wires} under it)");
+                copy.Place(1, spot.X, spot.Y);
+                Check(copy.WiresUnder(spot.X, spot.Y) == 0, "placement: wires under the gate are cleared");
 
                 // a compact save (no driver lists) rebuilds the same working circuit from its cells
                 var dto = CircuitDto.From(c);
@@ -245,9 +253,9 @@ static partial class SelfTest
             var pin = inf.PinCell(new PinRef(PinKind.LevelIn, 0));
             Check(!inf.Paintable(pin.X - 1, pin.Y), "infinite: terminal box cells are blocked");
             Check(inf.Paintable(pin.X, pin.Y), "infinite: terminal pin cell is paintable");
-            int gx = pin.X + 3, gy = pin.Y;                  // gate whose A pin cell is two cells right of the input
+            int gx = pin.X + 3, gy = pin.Y - 1;              // gate whose A pin cell is two cells right of the input
             inf.Place(0, gx, gy);
-            Paint(inf, (pin.X, pin.Y), (gx - 1, gy));         // wire: input -> gate pin A
+            Paint(inf, (pin.X, pin.Y), (gx - 1, pin.Y));      // wire: input -> gate pin A
             int ox = inf.OX, oy = inf.OY;
             (int, int) World(int x, int y) => (x + inf.OX, y + inf.OY);
             var gateWorld = World(gx, gy);
@@ -315,7 +323,7 @@ static partial class SelfTest
             Check(fb.CanPlaceTerminal(false, 0, ix, iy, 1, 1), "free terminals: input fits over a wire");
             fb.PlaceTerminal(false, 0, ix, iy);
             Check(!fb.Conductive(ix - 2, iy) && !fb.Paintable(ix - 2, iy), "free terminals: box clears and blocks its cells");
-            fb.Place(0, ix + 3, iy);                               // gate pin A's cell is two cells right of the input
+            fb.Place(0, ix + 3, iy - 1);                           // gate pin A's cell is two cells right of the input
             fc.Gates[0].Fixed[GateCell.W] = true;                  // A=0 -> 1, A=1 -> Y = 0: an inverter
             Paint(fb, (ix, iy), (ix + 2, iy));
             var op = fb.PinCell(new PinRef(PinKind.GateOut, 0));
@@ -358,12 +366,12 @@ static partial class SelfTest
             var bc = new Circuit(4, 4, 1, 1);
             bb.Place(0, 5, 5);
             bc.Gates[0].Fixed[GateCell.W] = bc.Gates[0].Fixed[GateCell.Z] = true;
-            Paint(bb, (2, 5), (4, 5));                      // into pin A
-            Paint(bb, (2, 10), (8, 10));                    // a horizontal run...
-            Paint(bb, (5, 9), (5, 11));                     // ...crossed by a vertical one
-            bb.Set(5, 10, TileBoard.Crossing);
-            var bp = bb.Capture(bc, 1, 3, 9, 12)!;
-            Check(bp.GateCount == 1 && bp.Cells.Contains('x') && bp.W == 7 && bp.H == 7,      // content spans x 2..8, y 5..11
+            Paint(bb, (2, 6), (4, 6));                      // into pin A (body 5..9, pin A at (4, 6))
+            Paint(bb, (2, 12), (8, 12));                    // a horizontal run below the gate...
+            Paint(bb, (5, 11), (5, 13));                    // ...crossed by a vertical one
+            bb.Set(5, 12, TileBoard.Crossing);
+            var bp = bb.Capture(bc, 1, 3, 10, 14)!;
+            Check(bp.GateCount == 1 && bp.Cells.Contains('x') && bp.W == 8 && bp.H == 9,      // content spans x 2..9, y 5..13
                 $"copy: captured {bp.GateCount} gate, {bp.W}x{bp.H}, crossing kept");
             Check(bb.CheckPaste(bp, 3, 4, 1, 1) == TileBoard.PasteFit.Blocked, "paste: refused on top of the original");
             Check(bb.CheckPaste(bp, 20, 4, 1, 1) == TileBoard.PasteFit.Fits, "paste: fits in free space");
@@ -373,17 +381,34 @@ static partial class SelfTest
             int g = pasted.Single();
             // the paste moved everything by (+18, -1)
             bool same = bb.BodyOrigin(g) == (23, 4) && bc.Gates[g].Fixed.SequenceEqual(bc.Gates[0].Fixed);
-            for (int y = 5; y <= 11; y++)
-                for (int x = 2; x <= 8; x++)
+            for (int y = 5; y <= 13; y++)
+                for (int x = 2; x <= 9; x++)
                     same &= bb.Cell[bb.Index(x, y)] == bb.Cell[bb.Index(x + 18, y - 1)];
             Check(same && bb.PlacedCount == 2, "paste: gate, fixed pins, wires and crossing match the original");
             var removed = bb.DeleteRegion(19, 3, 28, 12);
-            Check(removed.SequenceEqual([g]) && bb.PlacedCount == 1 && !bb.Conductive(25, 9) && bb.Conductive(5, 10),
+            Check(removed.SequenceEqual([g]) && bb.PlacedCount == 1 && !bb.Conductive(24, 11) && bb.Conductive(5, 12),
                 "delete: removes the selected gate and cells, leaves the rest");
             var full = new TileBoard(1, 1, 4, 1, 1, 40, 20);
             Check(full.CheckPaste(bp, 20, 4, 1, 1) == TileBoard.PasteFit.Fits && full.GateCapacity == 1, "paste: fits when a slot is free");
             full.Place(0, 30, 10);
             Check(full.CheckPaste(bp, 10, 4, 1, 1) == TileBoard.PasteFit.Blocked, "paste: refused with no gate slots left");
+        }
+
+        // converting from 3x3 gates: an old blueprint (gate 0's output wired to gate 1's A) still connects when stretched
+        {
+            var old = new Blueprint
+            {
+                W = 10, H = 3,
+                Cells = "1000110000" + "0000100001" + "0000000000",   // lead into gate 0's A; out (4,1) -> (4,0) -> gate 1's A (5,0)
+                Gates = [1, 0, 4, 6, 0, 4],                            // old 3x3 bodies at (1,0) and (6,0), W fixed
+            };
+            bool kept = LayoutConvert.StretchBlueprintForTest(old);
+            var sb = new TileBoard(4, 4, 4, 1, 1, 40, 20);
+            var sc = new Circuit(4, 4, 1, 1);
+            var pg = sb.Paste(old, sc, 10, 5);
+            sb.Compile(sc);
+            Check(kept && old.W == 14 && old.H == 5 && pg.Count == 2 && sc.Gates[pg[1]].Drivers[GateCell.A] == Node.Gate(pg[0]),
+                $"convert: an old 3x3 blueprint stretches to {old.W}x{old.H} and gate 0 still drives gate 1's A");
         }
 
         // only placed gates are simulated: an unplaced gate stays at 0 even with W fixed to 1
@@ -445,6 +470,32 @@ static partial class SelfTest
             }
         }
         return c;
+    }
+
+    /// <summary>
+    /// Dev aid (--convert-save): converts the save at GATE_SAVE_PATH from 3x3 to 5x5 gates like the game does on
+    /// start, then lays out each puzzle's converted board and runs its tests.
+    /// </summary>
+    public static int ConvertSave()
+    {
+        var save = SaveData.Load();
+        if (save.Layout >= SaveData.CurrentLayout) { Console.WriteLine("Already converted."); return 0; }
+        var report = LayoutConvert.Migrate(save);
+        save.Write();
+        Console.WriteLine(report);
+        foreach (var level in Levels.All())
+        {
+            if (!save.Circuits.TryGetValue(level.Id, out var dto)) { Console.WriteLine($"{level.Id,-8} (no board)"); continue; }
+            var c = new Circuit(level.Cols, level.Rows, level.Inputs.Length, level.Outputs.Length);
+            var t = new TileBoard(level.Cols, level.Rows, level.Gap, level.Inputs.Length, level.Outputs.Length, level.Width, level.Height);
+            dto.ApplyTo(c);
+            t.LoadGates(dto.GatePos, level.Inputs.Length, level.Outputs.Length);
+            bool loaded = t.Load(dto.Tiles);
+            t.Compile(c);
+            Verifier.Run(c, level, out int failures);
+            Console.WriteLine($"{level.Id,-8} {(loaded ? "" : "(empty) ")}{c.UsedCount()} gates, {level.Tests.Count - failures}/{level.Tests.Count} tests pass");
+        }
+        return report.Mismatches == 0 ? 0 : 1;
     }
 
     static Node ParseNode(string s) => s[0] == 'g' ? Node.Gate(int.Parse(s[1..])) : Node.Input(int.Parse(s[1..]));

@@ -47,7 +47,8 @@ static partial class SelfTest
         return failed == 0 ? 0 : 1;
     }
 
-    sealed class Router
+    /// <summary>Lays a circuit out on a board: places its gates and paints wires (also used to convert old saves).</summary>
+    internal sealed class Router
     {
         static readonly (int DX, int DY)[] Dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
@@ -74,7 +75,11 @@ static partial class SelfTest
         record Net(PinRef Source, List<PinRef> Sinks);
 
         /// <summary>Tries placements and net orders until one routes and the compiled board passes every test.</summary>
-        public static (TileBoard Board, int Attempt, int Crossings)? Solve(Level level, Circuit solution, int attempts, int width, int height)
+        /// <param name="accept">
+        /// Judges a compiled layout (circuit, wired-OR nets); by default it must pass the level's tests within par.
+        /// </param>
+        public static (TileBoard Board, int Attempt, int Crossings)? Solve(Level level, Circuit solution, int attempts, int width, int height,
+            Func<Circuit, int, bool>? accept = null)
         {
             int nIn = level.Inputs.Length, nOut = level.Outputs.Length;
             var gates = Enumerable.Range(0, solution.Gates.Length)
@@ -95,7 +100,7 @@ static partial class SelfTest
 
                 // rip up and retry: the net that got stuck goes first next time
                 Router? r = null;
-                for (int round = 0; round < 2 * order.Count && r is null; round++)
+                for (int round = 0; round < Math.Max(1, 2 * order.Count) && r is null; round++)
                 {
                     var tryR = new Router(t);
                     int stuck = tryR.RouteAll(order, nIn, nOut);
@@ -111,9 +116,14 @@ static partial class SelfTest
                 for (int g = 0; g < c.Gates.Length; g++)
                     Array.Copy(solution.Gates[g].Fixed, c.Gates[g].Fixed, GateCell.PinCount);
                 int shorts = t.Compile(c);
-                Verifier.Run(c, level, out int failures);
-                if (shorts == 0 && failures == 0 && c.UsedCount() <= level.Par)
-                    return (t, attempt, r._cross.Count(x => x));
+                bool ok;
+                if (accept is not null) ok = accept(c, shorts);
+                else
+                {
+                    Verifier.Run(c, level, out int failures);
+                    ok = shorts == 0 && failures == 0 && c.UsedCount() <= level.Par;
+                }
+                if (ok) return (t, attempt, r._cross.Count(x => x));
             }
             return null;
         }

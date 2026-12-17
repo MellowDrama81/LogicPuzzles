@@ -171,12 +171,27 @@ public sealed class Game
             kb.KeyChar += OnKeyChar;
         }
 
+        // saves from when gates were 3x3 are converted once (the old file is kept as a backup)
+        if (_save.Layout < SaveData.CurrentLayout)
+        {
+            var report = LayoutConvert.Migrate(_save);
+            _save.Write();
+            Console.WriteLine($"Converted the save to 5x5 gates: {report}. Backup: {report.Backup}");
+            if (report.PuzzlesConverted + report.PuzzlesCleared + report.BoardsStretched + report.Blueprints > 0)
+                _pendingToast = "GATES ARE NOW 5X5. BOARDS CONVERTED" +
+                                (report.PuzzlesCleared > 0 ? $", {report.PuzzlesCleared} PUZZLE(S) CLEARED" : "") +
+                                (report.Backup is null ? "." : ", OLD SAVE BACKED UP.");
+        }
+
         // load the last puzzle (or the first unsolved one) behind the menu, so Continue picks up there
         int start = _levels.FindIndex(l => l.Id == _save.LastLevel);
         if (start < 0) start = Math.Max(0, _levels.FindIndex(l => !_save.Best.ContainsKey(l.Id)));
         LoadLevel(start);
         _onMenu = true;
+        if (_pendingToast is not null) { Toast(_pendingToast, Theme.Warn); _toastT = 8; }
     }
+
+    string? _pendingToast;
 
     // ================================================================== level & state
 
@@ -2423,10 +2438,10 @@ public sealed class Game
         float gs = 84, gx = cx - (tw + gs + 40) / 2, gy = titleY - 2;
         _b.RoundRect(gx, gy, gs, gs, 14, Theme.GateBody);
         _b.RoundRectOutline(gx, gy, gs, gs, 14, 3, Theme.GateEdge);
-        foreach (var (px, py) in new[] { (0f, 1 / 6f), (0f, 5 / 6f), (1 / 6f, 0f), (5 / 6f, 0f), (1 / 6f, 1f), (5 / 6f, 1f) })
+        foreach (var (px, py) in new[] { (0f, 0.3f), (0f, 0.7f), (0.3f, 0f), (0.7f, 0f), (0.3f, 1f), (0.7f, 1f) })   // pins one cell in from the corners
             _b.Circle(gx + px * gs, gy + py * gs, 6, Theme.PinOff);
         _b.Circle(gx + gs, gy + gs / 2, 6, Theme.On);
-        Span<Vector2> path = stackalloc Vector2[3] { new(gx + gs / 6, gy + 12), new(gx + gs / 6, gy + gs / 2), new(gx + gs - 10, gy + gs / 2) };
+        Span<Vector2> path = stackalloc Vector2[3] { new(gx + gs * 0.3f, gy + 12), new(gx + gs * 0.3f, gy + gs / 2), new(gx + gs - 10, gy + gs / 2) };
         _b.Polyline(path, 4, Theme.On);
         _b.Rect(gx + gs + 6, gy + gs / 2 - 4, 34, 8, Theme.On);
         _b.Text("GATE", gx + gs + 40, titleY, ts, Theme.Accent);
@@ -2470,7 +2485,7 @@ public sealed class Game
         if (_toastT <= 0 || _toast.Length == 0) return;
         float a = (float)Math.Min(1, _toastT * 2);
         float w = Batch2D.TextWidth(_toast, 2) + 40, h = 40;
-        float x = _board.X + (_board.W - w) / 2, y = _board.Y + 14;
+        float x = _onMenu ? (_W - w) / 2 : _board.X + (_board.W - w) / 2, y = _onMenu ? 14 : _board.Y + 14;
         _b.RoundRect(x, y, w, h, 8, Theme.Panel.WithAlpha(0.95f * a));
         _b.RoundRectOutline(x, y, w, h, 8, 2, _toastColor.WithAlpha(a));
         _b.TextCentered(_toast, x + w / 2, y + h / 2, 2, _toastColor.WithAlpha(a));

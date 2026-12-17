@@ -127,7 +127,12 @@ public sealed class SaveData
     public Dictionary<string, int> Best { get; set; } = new();
     public Dictionary<string, CircuitDto> Circuits { get; set; } = new();
     public string? LastLevel { get; set; }
-    /// <summary>Saved blueprints, shared by every level.</summary>
+    /// <summary>
+    /// Board layout version: 0 = gates were 3x3 (saves from before the change), 2 = 5x5 gates. Older saves are
+    /// converted when loaded (see LayoutConvert).
+    /// </summary>
+    public int Layout { get; set; }
+    public const int CurrentLayout = 2;    /// <summary>Saved blueprints, shared by every level.</summary>
     public List<Blueprint> Blueprints { get; set; } = new();
     /// <summary>Sandbox boards the player saved under a name, newest last.</summary>
     public List<NamedCircuit> SandboxSaves { get; set; } = new();
@@ -144,13 +149,13 @@ public sealed class SaveData
         try
         {
             if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<SaveData>(File.ReadAllText(FilePath), Options) ?? new SaveData();
+                return JsonSerializer.Deserialize<SaveData>(File.ReadAllText(FilePath), Options) ?? new SaveData { Layout = CurrentLayout };
         }
         catch (Exception e)
         {
             Console.WriteLine($"Could not read save file: {e.Message}");
         }
-        return new SaveData();
+        return new SaveData { Layout = CurrentLayout };
     }
 
     public void Write()

@@ -4,7 +4,7 @@ using Gate.Sim;
 namespace Gate;
 
 /// <summary>
-/// Cell-based wiring. The board is a grid of cells; the player places gates (3x3 blocks) on it. Each cell not
+/// Cell-based wiring. The board is a grid of cells; the player places gates (5x5 blocks) on it. Each cell not
 /// under a gate is either empty (non-conductive), conductive, or a crossing. A board is either a fixed size or
 /// infinite (it grows as the player explores it).
 ///
@@ -19,7 +19,7 @@ sealed class TileBoard
 {
     public const byte Empty = 0, Wire = 1, Crossing = 2;
     public const byte N = 1, E = 2, S = 4, W = 8;
-    public const int Body = 3;
+    public const int Body = 5;
     static readonly byte[] Sides = { N, E, S, W };
 
     public readonly int Cols, Rows, Gap, Pitch, MarginX, MarginY;
@@ -82,11 +82,11 @@ sealed class TileBoard
     /// <summary>Input pins relative to the gate body's top-left cell: the outside cell and its side facing the pin.</summary>
     static readonly (int DX, int DY, byte Side)[] InPinCells =
     {
-        (-1, 0, E), (-1, 2, E),   // A, B on the left
-        (0, -1, S), (2, -1, S),   // W, X on top
-        (0, 3, N), (2, 3, N),     // Y, Z on the bottom
+        (-1, 1, E), (-1, 3, E),   // A, B on the left, one cell in from the corners
+        (1, -1, S), (3, -1, S),   // W, X on top
+        (1, 5, N), (3, 5, N),     // Y, Z on the bottom
     };
-    static readonly (int DX, int DY, byte Side) OutPinCell = (3, 1, W);
+    static readonly (int DX, int DY, byte Side) OutPinCell = (5, 2, W);   // output in the middle of the right side
 
     /// <summary>Smallest board side: a gate (3 cells) plus a pin cell and a free cell on each side.</summary>
     public const int MinSide = Body + 4;
@@ -340,7 +340,7 @@ sealed class TileBoard
                 if (InBounds(x, y)) _owner[Index(x, y)] = owner;
     }
 
-    static int[] TerminalRows(int count, int height)
+    internal static int[] TerminalRows(int count, int height)
     {
         // terminals at least 2 cells apart, so their wires don't touch where they leave the edge
         int spacing = Math.Clamp(height / Math.Max(count, 1), 2, 4);
