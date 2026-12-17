@@ -1,6 +1,6 @@
 namespace Gate.Sim;
 
-public enum NodeKind : byte { None, LevelInput, Gate, Or, Rom }
+public enum NodeKind : byte { None, LevelInput, Gate, Or, Rom, Chip }
 
 /// <summary>
 /// A signal source: one of the level's input terminals, a gate's output, or a wired-OR net (a wire fed by several
@@ -14,6 +14,8 @@ public readonly record struct Node(NodeKind Kind, int Index)
     public static Node Input(int i) => new(NodeKind.LevelInput, i);
     public static Node Or(int i) => new(NodeKind.Or, i);
     public static Node Rom(int i) => new(NodeKind.Rom, i);
+    /// <summary>A chip output, by its index in the circuit's table of chip outputs (see <see cref="ChipInst.OutBase"/>).</summary>
+    public static Node Chip(int i) => new(NodeKind.Chip, i);
 }
 
 public enum BlockKind : byte { Rom, Screen }
@@ -132,6 +134,51 @@ public sealed class Circuit
     /// <summary>ROMs and screens on the board (a ROM's output is <see cref="Node.Rom"/> of its index). Set by the board.</summary>
     public MemBlock[] Blocks { get; private set; } = [];
     public void SetBlocks(IEnumerable<MemBlock> blocks) => Blocks = blocks.ToArray();
+    /// <summary>Packaged chips on the board. Set by the board.</summary>
+    public ChipInst[] Chips { get; private set; } = [];
+    (int Chip, int Out)[] _chipOuts = [];
+
+    public void SetChips(IEnumerable<ChipInst> chips)
+    {
+        Chips = chips.ToArray();
+        var outs = new List<(int, int)>();
+        for (int i = 0; i < Chips.Length; i++)
+        {
+            Chips[i].OutBase = outs.Count;
+            for (int k = 0; k < Chips[i].Def.Outputs.Count; k++) outs.Add((i, k));
+        }
+        _chipOuts = outs.ToArray();
+    }
+
+    /// <summary>The chip and output a <see cref="Node.Chip"/> index stands for.</summary>
+    public (int Chip, int Out) ChipOutput(int i) => _chipOuts[i];
+
+    bool ChipValue(int i)
+    {
+        var (ci, k) = _chipOuts[i];
+        return Inner(Chips[ci], Chips[ci].Def.OutNodes[k]);
+    }
+
+    /// <summary>A node inside a chip: one of its inputs (read from the circuit around it), gates or wired-OR nets.</summary>
+    bool Inner(ChipInst chip, Node n)
+    {
+        switch (n.Kind)
+        {
+            case NodeKind.LevelInput: return Value(chip.InDrivers[n.Index]);
+            case NodeKind.Gate: return chip.State[n.Index];
+            case NodeKind.Or:
+                foreach (var m in chip.Def.OrNodes[n.Index])
+                    if (Inner(chip, m)) return true;
+                return false;
+            default: return false;
+        }
+    }
+
+    bool InnerPin(ChipInst chip, int g, int p)
+    {
+        var d = chip.Def.Drv[g][p];
+        return d.IsNone ? chip.Def.FixedPin(g, p) : Inner(chip, d);
+    }
     public void SetOrNets(IEnumerable<Node[]> nets) => _orNets = nets.ToArray();
     /// <summary>
     /// Indices of the gates that take part in the simulation. Every gate by default; a board where gates are
@@ -188,6 +235,7 @@ public sealed class Circuit
         NodeKind.Gate => Gates[n.Index].Output,
         NodeKind.Or => OrValue(n.Index),
         NodeKind.Rom => Blocks[n.Index].Output,
+        NodeKind.Chip => ChipValue(n.Index),
         _ => false,
     };
 
@@ -230,6 +278,12 @@ public sealed class Circuit
             Gates[i].Selected = sel;
             _next[i] = PinValue(i, GateCell.W + sel);
         }
+        foreach (var chip in Chips)
+            for (int g = 0; g < chip.State.Length; g++)
+            {
+                int sel = SelectIndex(InnerPin(chip, g, GateCell.A), InnerPin(chip, g, GateCell.B));
+                chip.Next[g] = InnerPin(chip, g, GateCell.W + sel);
+            }
         bool changed = false;
         foreach (var b in Blocks)
         {
@@ -250,6 +304,12 @@ public sealed class Circuit
             if (b.Output != b.Next) changed = true;
             b.Output = b.Next;
         }
+        foreach (var chip in Chips)
+            for (int g = 0; g < chip.State.Length; g++)
+            {
+                if (chip.State[g] != chip.Next[g]) changed = true;
+                chip.State[g] = chip.Next[g];
+            }
         return changed;
     }
 
@@ -267,6 +327,7 @@ public sealed class Circuit
         foreach (var b in Blocks)
             if (b.IsRom) b.Output = false;
             else Array.Clear(b.Bits);
+        foreach (var chip in Chips) Array.Clear(chip.State);
         foreach (int i in _active)
             Gates[i].Selected = SelectIndex(PinValue(i, GateCell.A), PinValue(i, GateCell.B));
     }
@@ -287,6 +348,8 @@ public sealed class Circuit
         Array.Copy(OutputDrivers, c.OutputDrivers, OutputDrivers.Length);
         c._orNets = _orNets;   // never changed in place, only replaced
         c.Blocks = Blocks.Select(b => b.CloneState()).ToArray();
+        c.Chips = Chips.Select(ch => ch.CloneState()).ToArray();
+        c._chipOuts = _chipOuts;   // never changed in place, only replaced
         return c;
     }
 
@@ -302,6 +365,9 @@ public sealed class Circuit
             if (d == n) return true;
         foreach (var b in Blocks)
             foreach (var d in b.Drivers)
+                if (d == n) return true;
+        foreach (var chip in Chips)
+            foreach (var d in chip.InDrivers)
                 if (d == n) return true;
         return false;
     }
@@ -352,5 +418,7 @@ public sealed class Circuit
         Array.Clear(OutputDrivers);
         _orNets = [];
         Blocks = [];
+        Chips = [];
+        _chipOuts = [];
     }
 }

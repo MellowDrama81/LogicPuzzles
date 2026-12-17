@@ -14,14 +14,14 @@ public readonly record struct RectF(float X, float Y, float W, float H)
     public bool Contains(Vector2 p) => p.X >= X && p.X < X + W && p.Y >= Y && p.Y < Y + H;
 }
 
-enum PinKind { None, GateIn, GateOut, LevelIn, LevelOut, DisplayIn, BlockIn, BlockOut }
+enum PinKind { None, GateIn, GateOut, LevelIn, LevelOut, DisplayIn, BlockIn, BlockOut, ChipIn, ChipOut }
 
 /// <summary>A connection point on the board. Sources drive wires (gate outputs, level inputs); sinks receive them.</summary>
 readonly record struct PinRef(PinKind Kind, int Index, int Pin = 0)
 {
     public static readonly PinRef None = new(PinKind.None, 0);
-    public bool IsSource => Kind is PinKind.GateOut or PinKind.LevelIn or PinKind.BlockOut;
-    public bool IsSink => Kind is PinKind.GateIn or PinKind.LevelOut or PinKind.DisplayIn or PinKind.BlockIn;
+    public bool IsSource => Kind is PinKind.GateOut or PinKind.LevelIn or PinKind.BlockOut or PinKind.ChipOut;
+    public bool IsSink => Kind is PinKind.GateIn or PinKind.LevelOut or PinKind.DisplayIn or PinKind.BlockIn or PinKind.ChipIn;
     public Node AsNode => Kind == PinKind.GateOut ? Node.Gate(Index) : Node.Input(Index);
 }
 
@@ -128,6 +128,16 @@ public sealed class Game
     readonly int[] _newLogW = [3, 3], _newLogH = [3, 3];   // size of the next ROM / screen from the palette, as log2
     (int X, int Y) _blockGrab;               // grabbed cell relative to the block box's top-left cell
     int _romPaint = -1;                      // ROM whose bits the press is setting, and the value it sets them to
+    // packaged chips (sandbox): the chips menu, packaging a selection, placing and moving chips
+    bool _showChips;
+    float _chipScroll;
+    ChipDef? _toChip;                        // a packaged selection waiting for its name
+    ChipDef? _confirmDeleteChip;             // the chip whose DEL was clicked, waiting for YES or NO
+    ChipDef? _placingChip;                   // what follows the mouse after picking a chip from the menu
+    RectF _chipButton;
+    int _pressChip = -1, _dragChip = -1;     // chip whose box is under the press; chip being moved
+    bool _chipDragging;
+    (int X, int Y) _chipGrab;                // grabbed cell relative to the chip box's top-left cell
     bool _romPaintValue;
     int _pressGate = -1, _dragGate = -1;      // gate under the press; gate being moved (-1 = a new one)
     (int X, int Y) _grab;                      // grabbed cell relative to the gate body's top-left cell
@@ -158,7 +168,7 @@ public sealed class Game
     float _savesScroll;
     Blueprint? _confirmDeleteBp;              // the blueprint whose DEL was clicked, waiting for YES or NO
     NamedCircuit? _confirmDelete;             // the save whose DEL was clicked, waiting for YES or NO
-    bool Overlay => _showLevels || _showBlueprints || _showSaves || _naming is not null;    string _toast = "";
+    bool Overlay => _showLevels || _showBlueprints || _showSaves || _showChips || _naming is not null;    string _toast = "";
     double _toastT;
     Color4 _toastColor = Theme.Text;
 
@@ -227,7 +237,7 @@ public sealed class Game
         StoreCircuit();
         _save.Write();
         _onMenu = true;
-        _showLevels = _showBlueprints = _showSaves = false;
+        _showLevels = _showBlueprints = _showSaves = _showChips = false;
         _naming = null;
         _pasting = null;
         _hasSel = false;
@@ -240,7 +250,7 @@ public sealed class Game
         _inSandbox = sandbox;
         _li = Math.Clamp(index, 0, LastUnlocked);
         _onMenu = false;
-        _showLevels = _showBlueprints = _showSaves = false;
+        _showLevels = _showBlueprints = _showSaves = _showChips = false;
         var lv = Level;
         _c = new Circuit(lv.Cols, lv.Rows, lv.Inputs.Length, lv.Outputs.Length);
         _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height, lv.Infinite, lv.FreeTerminals, lv.Display, lv.Blocks);
@@ -261,6 +271,8 @@ public sealed class Game
         _steps = 0;
         _painting = _leftDown = _rightDown = _gateDragging = _termDragging = _dispDragging = _blockDragging = _panning = false;
         _romPaint = -1;
+        _chipDragging = false;
+        _placingChip = null;
         _hasSel = _selecting = false;
         _pasting = null;
         RecenterCamera();
@@ -272,6 +284,7 @@ public sealed class Game
     {
         var dto = CircuitDto.From(_c);
         dto.Blocks = _tiles.SerializeBlocks();
+        dto.Chips = _tiles.SerializeChips();
         if (_tiles.FreeTerminals)
         {
             dto.TermIn = _tiles.SerializeTerminals(false);
@@ -357,6 +370,7 @@ public sealed class Game
             _tiles.LoadDisplays(dto.Displays);
         }
         _tiles.LoadBlocks(dto.Blocks);
+        _tiles.LoadChips(dto.Chips);
         if (dto.GatePos is null && dto.Tiles is not null) _tiles.PlaceDefaultGrid();
         else _tiles.LoadGates(dto.GatePos, _c.Inputs.Length, _c.OutputDrivers.Length);
         _tiles.Load(dto.Tiles);
@@ -637,7 +651,7 @@ public sealed class Game
 
         // grow the board to cover the view (plus a margin), but never in the middle of a stroke or drag:
         // growing to the left or up shifts every array coordinate the input code may be holding
-        if (_leftDown || _rightDown || _painting || _gateDragging || _termDragging || _dispDragging || _blockDragging || _romPaint >= 0 || _board.W <= 0) return;
+        if (_leftDown || _rightDown || _painting || _gateDragging || _termDragging || _dispDragging || _blockDragging || _romPaint >= 0 || _chipDragging || _board.W <= 0) return;
         int pad = _pasting is { } bp ? Math.Max(bp.W, bp.H) : 0;   // room for a paste ghost at the edge of the view
         int margin = 6 + pad;
         float halfW = _board.W / 2 / _zoom, halfH = _board.H / 2 / _zoom;
@@ -665,6 +679,7 @@ public sealed class Game
         _palette = new RectF(_board.X + 14, _board.Y + 10, 190, PaletteH - 16);
         _paletteIn = _paletteOut = _paletteDisp = _paletteRom = _paletteScreen = default;
         _bpButton = new RectF(_board.Right - 14 - 180, _palette.Y, 180, _palette.H);
+        _chipButton = _inSandbox ? new RectF(_bpButton.X, _bpButton.Bottom + 8, _bpButton.W, _palette.H) : default;
         if (Level.FreeTerminals)
         {
             // wide enough for the icon (about 46px) and the label
@@ -818,6 +833,23 @@ public sealed class Game
         return n;
     }
 
+    /// <summary>A chip's box on screen.</summary>
+    RectF ChipRect(int k)
+    {
+        var (x, y) = _tiles.ChipOrigin(k);
+        var (bw, bh) = TileBoard.ChipBox(_tiles.Chip(k).Def);
+        return new RectF(_gx + x * _t, _gy + y * _t, bw * _t, bh * _t);
+    }
+
+    int ChipAt(Vector2 m)
+    {
+        for (int k = 0; k < _tiles.ChipSlots; k++)
+            if (_tiles.IsChipPlaced(k) && ChipRect(k).Contains(m)) return k;
+        return -1;
+    }
+
+    bool ChipOutValue(int k, int o) => _c.Value(Node.Chip(_tiles.Chip(k).Inst.OutBase + o));
+
     static string BlockName(MemBlock m) => $"{m.W}x{m.H} {(m.IsRom ? "ROM" : "screen")}";
 
     IEnumerable<PinRef> AllPins() => _tiles.AllPins(_c.Inputs.Length, _c.OutputDrivers.Length);
@@ -870,6 +902,7 @@ public sealed class Game
         PinKind.LevelOut => !_c.OutputDrivers[p.Index].IsNone,
         PinKind.DisplayIn => !_tiles.DisplayDrivers[p.Index][p.Pin].IsNone,
         PinKind.BlockIn => !_tiles.Block(p.Index).Mem.Drivers[p.Pin].IsNone,
+        PinKind.ChipIn => !_tiles.Chip(p.Index).Inst.InDrivers[p.Pin].IsNone,
         _ => true,
     };
 
@@ -882,6 +915,8 @@ public sealed class Game
         PinKind.DisplayIn => DisplaySegment(p.Index, p.Pin),
         PinKind.BlockIn => _c.Value(_tiles.Block(p.Index).Mem.Drivers[p.Pin]),
         PinKind.BlockOut => _tiles.Block(p.Index).Mem.Output,
+        PinKind.ChipIn => _c.Value(_tiles.Chip(p.Index).Inst.InDrivers[p.Pin]),
+        PinKind.ChipOut => ChipOutValue(p.Index, p.Pin),
         _ => false,
     };
 
@@ -941,7 +976,7 @@ public sealed class Game
             foreach (var (r, action) in _buttons)
                 if (r.Contains(_mouse)) { action(); return; }
             if (_onMenu || _naming is not null) return;
-            if (_showLevels || _showBlueprints || _showSaves) { _showLevels = _showBlueprints = _showSaves = false; return; }
+            if (_showLevels || _showBlueprints || _showSaves || _showChips) { _showLevels = _showBlueprints = _showSaves = _showChips = false; return; }
 
             if (_side.Contains(_mouse))
             {
@@ -954,6 +989,11 @@ public sealed class Game
             if (_pasting is not null)
             {
                 if (_board.Contains(_mouse)) PasteAt();
+                return;
+            }
+            if (_placingChip is not null)
+            {
+                if (_board.Contains(_mouse) && !OverPalette(_mouse)) PlaceChipAt();
                 return;
             }
             if (_board.Contains(_mouse) && ShiftDown())
@@ -988,8 +1028,9 @@ public sealed class Game
             _pressPalRom = _paletteRom.Contains(_mouse);
             _pressPalScreen = _paletteScreen.Contains(_mouse);
             _pressBlock = _press.Kind == PinKind.None && BlockAt(_mouse) is var blk and >= 0 && !_tiles.Block(blk).Locked ? blk : -1;
+            _pressChip = _press.Kind == PinKind.None ? ChipAt(_mouse) : -1;
             _leftDown = true;
-            _painting = _gateDragging = _termDragging = _dispDragging = _blockDragging = false;
+            _painting = _gateDragging = _termDragging = _dispDragging = _blockDragging = _chipDragging = false;
         }
         else if (_onMenu) return;
         else if (button == MouseButton.Middle)
@@ -1003,10 +1044,11 @@ public sealed class Game
         else if (button == MouseButton.Right)
         {
             if (_painting) { CancelPaint(); return; }
-            if (_gateDragging || _termDragging || _dispDragging || _blockDragging) { _gateDragging = _termDragging = _dispDragging = _blockDragging = _leftDown = false; return; }
+            if (_gateDragging || _termDragging || _dispDragging || _blockDragging || _chipDragging) { _gateDragging = _termDragging = _dispDragging = _blockDragging = _chipDragging = _leftDown = false; return; }
+            if (_placingChip is not null) { _placingChip = null; return; }
             if (_romPaint >= 0) return;
             if (_naming is not null) return;
-            if (_showLevels || _showBlueprints || _showSaves) { _showLevels = _showBlueprints = _showSaves = false; return; }
+            if (_showLevels || _showBlueprints || _showSaves || _showChips) { _showLevels = _showBlueprints = _showSaves = _showChips = false; return; }
             if (_pasting is not null) { _pasting = null; return; }
             if (_leftDown) return;
             RightPress(_mouse);
@@ -1039,6 +1081,13 @@ public sealed class Game
         {
             PushUndo();
             _tiles.RemoveDisplay(disp);
+            Changed();
+            return;
+        }
+        if (ChipAt(m) is var chip and >= 0)
+        {
+            PushUndo();
+            _tiles.RemoveChip(chip);
             Changed();
             return;
         }
@@ -1093,8 +1142,9 @@ public sealed class Game
             }
             return;
         }
-        if (_leftDown && !_painting && !_gateDragging && !_termDragging && !_dispDragging && !_blockDragging && Vector2.Distance(_mouse, _pressPos) > 4)
+        if (_leftDown && !_painting && !_gateDragging && !_termDragging && !_dispDragging && !_blockDragging && !_chipDragging && Vector2.Distance(_mouse, _pressPos) > 4)
         {
+            if (_pressChip >= 0) BeginChipDrag(); else
             if (_pressPalette || _pressGate >= 0) BeginGateDrag();
             else if (_pressPalDisp || _pressDisp >= 0) BeginDispDrag();
             else if (_pressPalRom || _pressPalScreen || _pressBlock >= 0) BeginBlockDrag();
@@ -1371,6 +1421,92 @@ public sealed class Game
         Changed();
     }
 
+    void BeginChipDrag()
+    {
+        _dragChip = _pressChip;
+        var (x, y) = _tiles.ChipOrigin(_pressChip);
+        _chipGrab = (_pressTile.X - x, _pressTile.Y - y);
+        _chipDragging = true;
+    }
+
+    /// <summary>Where the dragged chip's box would go, and whether it fits there.</summary>
+    ((int X, int Y) Pos, bool Ok) ChipDropTarget()
+    {
+        var t = TileAt(_mouse);
+        var pos = (X: t.X - _chipGrab.X, Y: t.Y - _chipGrab.Y);
+        return (pos, _tiles.CanPlaceChip(_dragChip, _tiles.Chip(_dragChip).Def, pos.X, pos.Y, _c.Inputs.Length, _c.OutputDrivers.Length));
+    }
+
+    void DropChip()
+    {
+        _chipDragging = false;
+        var (pos, ok) = ChipDropTarget();
+        if (!ok)
+        {
+            if (_board.Contains(_mouse) && !OverPalette(_mouse))
+                Toast("A chip needs room for its box and pins, clear of gates, terminals and other pins", Theme.Warn);
+            return;
+        }
+        if (_tiles.ChipOrigin(_dragChip) == pos) return;
+        PushUndo();
+        _tiles.PlaceChip(_dragChip, pos.X, pos.Y);
+        Changed();
+    }
+
+    /// <summary>Where a chip picked from the menu would go: its box centred on the mouse.</summary>
+    (int X, int Y) ChipPlaceOrigin(ChipDef def)
+    {
+        var t = TileAt(_mouse);
+        var (bw, bh) = TileBoard.ChipBox(def);
+        return (t.X - bw / 2, t.Y - bh / 2);
+    }
+
+    void PlaceChipAt()
+    {
+        var def = _placingChip!;
+        var (x, y) = ChipPlaceOrigin(def);
+        if (!_tiles.CanPlaceChip(-1, def, x, y, _c.Inputs.Length, _c.OutputDrivers.Length))
+        {
+            Toast("It doesn't fit there: a chip needs room for its box and pins", Theme.Warn);
+            return;
+        }
+        PushUndo();
+        _tiles.PlaceChip(_tiles.AddChip(def), x, y);
+        Changed();
+    }
+
+    /// <summary>Ctrl+P: packages the selection into a chip, then asks for its name.</summary>
+    void PackageSelection()
+    {
+        if (!_inSandbox) { Toast("Chips are made and used in the sandbox", Theme.Dim2); return; }
+        if (!_hasSel) { Toast("Shift+drag over a circuit with its input and output terminals first, then Ctrl+P", Theme.Dim2); return; }
+        var (x0, y0, x1, y1) = SelRect();
+        var (def, error) = _tiles.Package(_c, x0, y0, x1, y1, InName, OutName);
+        if (def is null) { Toast(error!, Theme.Warn); return; }
+        _toChip = def;
+        _toSave = null;
+        _namingSave = false;
+        _naming = "";
+    }
+
+    void FinishSavingChip()
+    {
+        var def = _toChip!;
+        string name = (_naming ?? "").Trim();
+        if (name.Length == 0) name = $"CHIP {_save.Chips.Count + 1}";
+        def.Name = name;
+        int existing = _save.Chips.FindIndex(c => c.Name == name);
+        if (existing >= 0) _save.Chips[existing] = def; else _save.Chips.Add(def);
+        _save.Write();
+        _naming = null;
+        _toChip = null;
+        _hasSel = false;
+        Toast($"{(existing >= 0 ? "Replaced" : "Saved")} chip {name} ({DescribeChip(def)}). K opens your chips", Theme.Pass);
+    }
+
+    static string DescribeChip(ChipDef d) =>
+        $"{d.Inputs.Count} in, {d.Outputs.Count} out, {d.GateCount} gate{(d.GateCount == 1 ? "" : "s")}";
+
     void BeginBlockDrag()
     {
         _blockNew = _pressBlock < 0;
@@ -1544,6 +1680,11 @@ public sealed class Game
             DropBlock();
             return;
         }
+        if (_chipDragging)
+        {
+            DropChip();
+            return;
+        }
 
         // a click without dragging
         if (_press.Kind == PinKind.GateIn && _c.Gates[_press.Index].Drivers[_press.Pin].IsNone)
@@ -1594,6 +1735,7 @@ public sealed class Game
         if (_onMenu) return;
         if (_showBlueprints) { _bpScroll = MathF.Max(0, _bpScroll - dy * 40); return; }
         if (_showSaves) { _savesScroll = MathF.Max(0, _savesScroll - dy * 40); return; }
+        if (_showChips) { _chipScroll = MathF.Max(0, _chipScroll - dy * 40); return; }
         if (_side.Contains(_mouse)) _scroll -= dy * 3;
         else if (_tiles.Infinite && _board.Contains(_mouse) && !Overlay) ZoomAt(_mouse, MathF.Pow(1.15f, dy));
     }
@@ -1622,11 +1764,12 @@ public sealed class Game
             // the name prompt takes the keyboard; letters arrive through OnKeyChar
             if (key == Key.Backspace && _naming.Length > 0) _naming = _naming[..^1];
             else if (key is Key.Enter or Key.KeypadEnter) FinishSaving();
-            else if (key == Key.Escape) { _naming = null; _toSave = null; _namingSave = false; }
+            else if (key == Key.Escape) { _naming = null; _toSave = null; _toChip = null; _namingSave = false; }
             return;
         }
         if (_showBlueprints && key is not (Key.Escape or Key.B)) return;
         if (_showSaves && key is not (Key.Escape or Key.O)) return;
+        if (_showChips && key is not (Key.Escape or Key.K)) return;
         switch (key)
         {
             case Key.Z when ctrl: Undo(); break;
@@ -1638,6 +1781,8 @@ public sealed class Game
                 break;
             case Key.S when ctrl && ShiftDown() && _inSandbox: BeginNamingSave(); break;
             case Key.S when ctrl: SaveSelectionAsBlueprint(); break;
+            case Key.P when ctrl: PackageSelection(); break;
+            case Key.K when _inSandbox && !ctrl: _showChips = !_showChips; _chipScroll = 0; _confirmDeleteChip = null; break;
             case Key.O when _inSandbox: _showSaves = !_showSaves; _savesScroll = 0; _confirmDelete = null; break;
             case Key.A when ctrl: SelectAll(); break;
             case Key.Delete:
@@ -1650,7 +1795,10 @@ public sealed class Game
             case Key.R when !ctrl: ResetSim(); break;
             case Key.Home when _tiles.Infinite: RecenterCamera(); break;
             case Key.Escape:
-                if (_painting) CancelPaint(); else if (_gateDragging || _termDragging || _dispDragging || _blockDragging) _gateDragging = _termDragging = _dispDragging = _blockDragging = _leftDown = false;
+                if (_painting) CancelPaint(); else if (_gateDragging || _termDragging || _dispDragging || _blockDragging || _chipDragging) _gateDragging = _termDragging = _dispDragging = _blockDragging = _chipDragging = _leftDown = false;
+                else if (_showChips && _confirmDeleteChip is not null) _confirmDeleteChip = null;
+                else if (_showChips) _showChips = false;
+                else if (_placingChip is not null) _placingChip = null;
                 else if (_showBlueprints && _confirmDeleteBp is not null) _confirmDeleteBp = null;
                 else if (_showBlueprints) _showBlueprints = false;
                 else if (_confirmDelete is not null) _confirmDelete = null;
@@ -1721,6 +1869,12 @@ public sealed class Game
             _rowRects.Clear();
             DrawSavesMenu();
         }
+        if (_showChips)
+        {
+            _buttons.Clear();
+            _rowRects.Clear();
+            DrawChipMenu();
+        }
         if (_naming is not null)
         {
             _buttons.Clear();
@@ -1773,8 +1927,10 @@ public sealed class Game
         for (int b = 0; b < _tiles.BlockSlots; b++)
             if (_tiles.IsBlockPlaced(b) && !(_blockDragging && !_blockNew && b == _dragBlock && !OverPalette(_mouse)))
                 DrawBlock(b, match);
+        for (int k = 0; k < _tiles.ChipSlots; k++)
+            if (_tiles.IsChipPlaced(k) && !(_chipDragging && k == _dragChip)) DrawChip(k, ChipRect(k));
 
-        var hoverPin = Overlay || _gateDragging || _termDragging || _dispDragging || _blockDragging ? PinRef.None : HitPin(_mouse);
+        var hoverPin = Overlay || _gateDragging || _termDragging || _dispDragging || _blockDragging || _chipDragging ? PinRef.None : HitPin(_mouse);
         foreach (var p in AllPins())
             DrawPin(PinPos(p), PinValue(p), IsDriven(p), p == hoverPin);
 
@@ -1791,9 +1947,16 @@ public sealed class Game
         if (_termDragging) DrawTermGhost();
         if (_dispDragging) DrawDispGhost();
         if (_blockDragging) DrawBlockGhost();
+        if (_chipDragging) DrawChipGhost(_tiles.Chip(_dragChip).Def, ChipDropTarget().Pos, ChipDropTarget().Ok);
+        if (_placingChip is { } pc && !Overlay && _board.Contains(_mouse))
+        {
+            var at = ChipPlaceOrigin(pc);
+            DrawChipGhost(pc, at, _tiles.CanPlaceChip(-1, pc, at.X, at.Y, _c.Inputs.Length, _c.OutputDrivers.Length));
+        }
         DrawSelection();
         if (_pasting is not null && !Overlay && _board.Contains(_mouse)) DrawPasteGhost();
         DrawBlueprintButton();
+        if (_inSandbox) DrawChipButton();
     }
 
     /// <summary>ADD INPUT / ADD OUTPUT: drag from it to place a terminal; drop a terminal on it to remove one.</summary>
@@ -2473,6 +2636,12 @@ public sealed class Game
             return _dispNew
                 ? "Drop the display on the grid: pins F A G B on top, E D C DP below. Displays can stand side by side. Esc cancels."
                 : "Moving a display. Wires under its box are cleared (amber outline). Drop on the palette to remove it. Esc cancels.";
+        if (_showChips) return "Click a chip to place it. Esc closes.";
+        if (_placingChip is { } placing)
+            return $"Click to place {placing.Name} ({DescribeChip(placing)}). Keep clicking to place more. Right-click or Esc stops.";
+        if (_chipDragging) return "Moving a chip. Wires under its box are cleared (amber outline). Esc cancels.";
+        if (_chipButton.Contains(_mouse))
+            return "Your chips (K). To make one, Shift+drag over a circuit with its input and output terminals, then press Ctrl+P.";
         if (_blockDragging)
         {
             var (kind, _, _) = DragBlockShape();
@@ -2523,6 +2692,10 @@ public sealed class Game
             }
             case PinKind.BlockOut:
                 return $"ROM output Q = {(PinValue(p) ? 1 : 0)}: the bit at the address, one step after the address changes.";
+            case PinKind.ChipIn:
+                return $"{_tiles.Chip(p.Index).Def.Name} input {_tiles.Chip(p.Index).Def.Inputs[p.Pin]} = {(PinValue(p) ? 1 : 0)}. Unwired inputs read 0.";
+            case PinKind.ChipOut:
+                return $"{_tiles.Chip(p.Index).Def.Name} output {_tiles.Chip(p.Index).Def.Outputs[p.Pin]} = {(PinValue(p) ? 1 : 0)}.";
         }
 
         if (TerminalAt(_mouse) is { } term)
@@ -2530,6 +2703,11 @@ public sealed class Game
                 ? $"Output {OutName(term.I)} = {(_c.OutputValue(term.I) ? 1 : 0)}. Drag to move it, right-click to remove it."
                 : $"Input {InName(term.I)} = {(_c.Inputs[term.I] ? 1 : 0)}. Click to toggle, drag to move, right-click to remove.";
 
+        if (ChipAt(_mouse) is var chip and >= 0)
+        {
+            var def = _tiles.Chip(chip).Def;
+            return $"Chip {def.Name}: {DescribeChip(def)}. Its gates take a step each, just as on the board. Drag to move it, right-click to remove it.";
+        }
         if (BlockAt(_mouse) is var blk and >= 0)
         {
             var bb = _tiles.Block(blk);
@@ -2850,6 +3028,7 @@ public sealed class Game
     void FinishSaving()
     {
         if (_namingSave) { FinishSavingCircuit(); return; }
+        if (_toChip is not null) { FinishSavingChip(); return; }
         if (_toSave is not { } bp) { _naming = null; return; }
         string name = (_naming ?? "").Trim();
         if (name.Length == 0) name = $"BLUEPRINT {_save.Blueprints.Count + 1}";
@@ -2932,6 +3111,133 @@ public sealed class Game
         if (!Overlay) _buttons.Add((r, () => { _showBlueprints = true; _bpScroll = 0; _confirmDeleteBp = null; }));
     }
 
+    /// <summary>CHIPS (sandbox): opens the chips menu.</summary>
+    void DrawChipButton()
+    {
+        var r = _chipButton;
+        bool hover = r.Contains(_mouse) && !Overlay && !_painting;
+        _b.RoundRect(r.X, r.Y, r.W, r.H, 6, hover ? Theme.ButtonHi : Theme.Panel);
+        _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 1.5f, Theme.PanelEdge);
+        // a little chip with legs
+        float s = r.H - 22, ix = r.X + 14, iy = r.Y + 11;
+        for (int k = 0; k < 3; k++)
+        {
+            float ly = iy + s * (0.2f + 0.3f * k);
+            _b.Rect(ix - 4, ly, 4, 2, Theme.Dim2);
+            _b.Rect(ix + s, ly, 4, 2, Theme.Dim2);
+        }
+        _b.RoundRect(ix, iy, s, s, 3, Theme.GateBody);
+        _b.RoundRectOutline(ix, iy, s, s, 3, 1.5f, Theme.Accent);
+        float tx = ix + s + 16;
+        _b.Text("CHIPS", tx, r.Y + 7, 2, Theme.Text);
+        _b.Text($"{_save.Chips.Count} MADE", tx, r.Y + r.H - 17, 2, Theme.Dim2);
+        if (!Overlay) _buttons.Add((r, () => { _showChips = true; _chipScroll = 0; _confirmDeleteChip = null; }));
+    }
+
+    /// <summary>A placed chip: a box with its name, input names down the left and output names down the right.</summary>
+    void DrawChip(int k, RectF r)
+    {
+        var def = _tiles.Chip(k).Def;
+        bool anyOn = Enumerable.Range(0, def.Outputs.Count).Any(o => ChipOutValue(k, o));
+        bool hover = ChipAt(_mouse) == k && !Overlay && !_painting;
+        DrawChipBox(def, r, hover ? Theme.ButtonHi : Theme.GateBody, anyOn ? Theme.On : Theme.GateEdge);
+    }
+
+    void DrawChipBox(ChipDef def, RectF r, Color4 fill, Color4 edge)
+    {
+        float radius = MathF.Min(_t * 0.35f, 10);
+        _b.RoundRect(r.X + 1, r.Y + 1, r.W - 2, r.H - 2, radius, fill);
+        _b.RoundRectOutline(r.X + 1, r.Y + 1, r.W - 2, r.H - 2, radius, 2, edge);
+        if (_t < 10) return;
+        float ls = Math.Clamp(_t * 0.075f, 0.6f, 1.4f);
+        for (int i = 0; i < def.Inputs.Count; i++)
+            _b.Text(def.Inputs[i], r.X + 0.3f * _t, r.Y + (1.5f + 2 * i) * _t - 3.5f * ls, ls, Theme.Accent);
+        for (int o = 0; o < def.Outputs.Count; o++)
+            _b.Text(def.Outputs[o], r.Right - 0.3f * _t - Batch2D.TextWidth(def.Outputs[o], ls), r.Y + (1.5f + 2 * o) * _t - 3.5f * ls, ls, Theme.Warn);
+        // the name across the middle, as large as fits between the pin names
+        float room = r.W - 2 * (Math.Max(def.Inputs.DefaultIfEmpty("").Max(n => n.Length), def.Outputs.DefaultIfEmpty("").Max(n => n.Length)) * 6 * ls + 0.6f * _t);
+        float ns = Math.Clamp(room / MathF.Max(1, Batch2D.TextWidth(def.Name, 1)), 0.6f, 2.2f);
+        _b.TextCentered(def.Name, r.X + r.W / 2, r.Y + r.H / 2, ns, Theme.Text);
+    }
+
+    /// <summary>Outline of where a chip would land, coloured like the gate ghost.</summary>
+    void DrawChipGhost(ChipDef def, (int X, int Y) pos, bool ok)
+    {
+        if (OverPalette(_mouse)) return;
+        var (bw, bh) = TileBoard.ChipBox(def);
+        int wires = 0;
+        for (int y = pos.Y; y < pos.Y + bh; y++)
+            for (int x = pos.X; x < pos.X + bw; x++)
+                if (_tiles.Conductive(x, y)) wires++;
+        var col = !ok ? Theme.Fail : wires > 0 ? Theme.Warn : Theme.Accent;
+        var r = new RectF(_gx + pos.X * _t, _gy + pos.Y * _t, bw * _t, bh * _t);
+        DrawChipBox(def, r, col.WithAlpha(0.18f), col);
+    }
+
+    void DrawChipMenu()
+    {
+        if (_confirmDeleteChip is not null && !_save.Chips.Contains(_confirmDeleteChip)) _confirmDeleteChip = null;
+        _b.Rect(0, 0, _W, _H, new Color4(0, 0, 0, 0.65f));
+        var list = _save.Chips;
+        const float rh = 56, gap = 8;
+        float pw = MathF.Min(760, _W - 40);
+        float ph = MathF.Min(Math.Max(1, list.Count) * (rh + gap) - gap + 150, _H - 20);
+        float px = (_W - pw) / 2, py = MathF.Max(10, (_H - ph) / 2);
+
+        _b.RoundRect(px, py, pw, ph, 12, Theme.Panel);
+        _b.RoundRectOutline(px, py, pw, ph, 12, 2, Theme.PanelEdge);
+        _b.Text("CHIPS", px + 24, py + 22, 3, Theme.Text);
+        _b.Text("CLICK A CHIP TO PLACE IT. TO MAKE ONE, SHIFT+DRAG OVER A CIRCUIT AND ITS", px + 24, py + 52, 1.5f, Theme.Dim2);
+        _b.Text("INPUT AND OUTPUT TERMINALS, THEN PRESS CTRL+P.", px + 24, py + 66, 1.5f, Theme.Dim2);
+        Button(new RectF(px + pw - 24 - 44, py + 16, 44, 34), "X", () => _showChips = false);
+
+        if (list.Count == 0)
+        {
+            _b.Text("NO CHIPS YET.", px + 24, py + 100, 2, Theme.Dim);
+            return;
+        }
+        float top = py + 90, bottom = py + ph - 16;
+        float maxScroll = MathF.Max(0, list.Count * (rh + gap) - gap - (bottom - top));
+        _chipScroll = MathF.Min(_chipScroll, maxScroll);
+        for (int k = 0; k < list.Count; k++)
+        {
+            var def = list[k];
+            var r = new RectF(px + 24, top + k * (rh + gap) - _chipScroll, pw - 48, rh);
+            if (r.Y < top - 1 || r.Bottom > bottom + 1) continue;   // whole rows only
+            bool hover = r.Contains(_mouse);
+            _b.RoundRect(r.X, r.Y, r.W, r.H, 8, hover ? Theme.ButtonHi : Theme.Button);
+            _b.Text(def.Name, r.X + 14, r.Y + 12, 2, Theme.Text);
+            string pins = $"IN: {string.Join(" ", def.Inputs)}   OUT: {string.Join(" ", def.Outputs)}";
+            _b.Text($"{DescribeChip(def).ToUpperInvariant()}  -  {pins}", r.X + 14, r.Y + 34, 1.5f, Theme.Dim2);
+            float by = r.Y + (rh - 26) / 2;
+            if (ReferenceEquals(_confirmDeleteChip, def))
+            {
+                // deleting can't be undone, so it takes a second click; chips already on boards keep working
+                _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 8, 2, Theme.Fail);
+                _b.Text("DELETE FOR GOOD?", r.Right - 56 - 56 - 16 - Batch2D.TextWidth("DELETE FOR GOOD?", 1.5f) - 10, by + 8, 1.5f, Theme.Fail);
+                Button(new RectF(r.Right - 56 - 56 - 10, by, 56, 26), "YES", () =>
+                {
+                    Toast($"Deleted {def.Name}. Copies already on the board stay", Theme.Dim2);
+                    list.Remove(def);
+                    _confirmDeleteChip = null;
+                    _save.Write();
+                }, scale: 1.5f);
+                Button(new RectF(r.Right - 56, by, 46, 26), "NO", () => _confirmDeleteChip = null, scale: 1.5f);
+                _buttons.Add((r, () => _confirmDeleteChip = null));
+                continue;
+            }
+            Button(new RectF(r.Right - 56, by, 46, 26), "DEL", () => _confirmDeleteChip = def, scale: 1.5f);
+            _buttons.Add((r, () =>
+            {
+                if (_confirmDeleteChip is not null) { _confirmDeleteChip = null; return; }
+                _placingChip = def;
+                _pasting = null;
+                _hasSel = false;
+                _showChips = false;
+            }));
+        }
+    }
+
     void DrawBlueprintMenu()
     {
         _b.Rect(0, 0, _W, _H, new Color4(0, 0, 0, 0.65f));
@@ -3007,11 +3313,16 @@ public sealed class Game
         _b.RoundRect(px, py, pw, ph, 12, Theme.Panel);
         _b.RoundRectOutline(px, py, pw, ph, 12, 2, Theme.PanelEdge);
         string typed = (_naming ?? "").Trim();
-        _b.Text(_namingSave ? "SAVE SANDBOX BOARD" : "SAVE AS BLUEPRINT", px + 24, py + 20, 3, Theme.Text);
+        _b.Text(_namingSave ? "SAVE SANDBOX BOARD" : _toChip is not null ? "NAME THIS CHIP" : "SAVE AS BLUEPRINT", px + 24, py + 20, 3, Theme.Text);
         if (_namingSave)
         {
             bool replaces = _save.SandboxSaves.Any(s => s.Name == (typed.Length == 0 ? DefaultSaveName : typed));
             _b.Text(replaces ? "REPLACES THE SAVE WITH THIS NAME" : $"{_tiles.PlacedCount} GATES", px + 24, py + 52, 1.5f, replaces ? Theme.Warn : Theme.Dim2);
+        }
+        else if (_toChip is { } chipDef)
+        {
+            bool replaces = _save.Chips.Any(c => c.Name == typed);
+            _b.Text(replaces ? "REPLACES THE CHIP WITH THIS NAME" : DescribeChip(chipDef).ToUpperInvariant(), px + 24, py + 52, 1.5f, replaces ? Theme.Warn : Theme.Dim2);
         }
         else if (_toSave is { } bp) _b.Text(Describe(bp).ToUpperInvariant(), px + 24, py + 52, 1.5f, Theme.Dim2);
         var field = new RectF(px + 24, py + 76, pw - 48, 40);

@@ -51,6 +51,7 @@ Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 - **Select:** Shift+drag over the board. Cells inside the rectangle are selected, and gates count when their whole body is inside. Ctrl+A selects everything. Inputs and outputs are never part of a selection.
 - **Ctrl+C / Ctrl+X / Del:** copy, cut, or delete the selection (all undoable).
 - **Ctrl+V:** the copy follows the mouse, centred on it. Click to place it, and keep clicking for more copies; right-click or Esc stops. The outline is blue when it fits, amber when it will clear or touch existing wires, and red when it doesn't fit (gates need room for their pins, and cells can't go under gates or terminals). Pasted gates keep their fixed pin values, and in a puzzle they count against the gate limit.
+- **Packaged chips (sandbox):** build a circuit with its input and output terminals, Shift+drag over all of it and press Ctrl+P to package it as a named chip. The selection's input terminals become the chip's inputs (down its left side) and its output terminals its outputs (down the right), each in top-to-bottom order and named like the terminals. **CHIPS** (under BLUEPRINTS, or `K`) lists your chips: click one to place copies, then drag a chip to move it and right-click to remove it. A chip can hold other chips, so a 4-bit adder can be built from full-adder chips. Every gate inside still takes one step, so a chip behaves exactly like the circuit it was made from, timing and memory included. Packaging is refused when the selection has no output terminal, when a wire comes in from outside without an input terminal, when a chip is only partly selected, when an output is wired straight to an input, or when a display, ROM or screen is inside. Each placed chip keeps its own copy of its definition, so deleting or replacing a chip in the menu doesn't change boards already using it. Copy, paste and blueprints don't carry chips.
 - **Blueprints:** Ctrl+S saves the selection as a named blueprint. **BLUEPRINTS** (top right of the board, or B) lists them with a preview; click one to place it like a paste, or DEL to delete it (after a YES/NO check). Blueprints are kept in the save file and work in every level.
 
 ## Controls
@@ -67,6 +68,7 @@ Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 | Remove a gate | Right-click it, or drag it back onto ADD GATE |
 | Displays (sandbox) | Drag from ADD DISPLAY onto the grid; drag a display to move it; right-click it (or drop it on the palette) to remove it |
 | ROMs and screens (sandbox) | Drag from ROM / SCREEN onto the grid; drag to move (a ROM by its border); click or drag over a ROM's bits to set them; `[` `]` width, `-` `=` height while hovering; right-click to remove |
+| Packaged chips (sandbox) | Shift+drag over a circuit and its terminals, then Ctrl+P and a name; `K` or CHIPS lists them, click one to place it; drag a chip to move it, right-click to remove it |
 | Run tests | `T` / Enter |
 | Undo | Ctrl+Z |
 | Pause / step | Space / `S` |

@@ -15,6 +15,14 @@ public sealed class BlockDto
     public List<string>? Bits { get; set; }
 }
 
+/// <summary>A packaged chip on a board: its definition and its box's top-left world cell.</summary>
+public sealed class ChipPlacement
+{
+    public ChipDef Def { get; set; } = new();
+    public int X { get; set; }
+    public int Y { get; set; }
+}
+
 /// <summary>Wiring of one circuit, used for saving and for undo.</summary>
 public sealed class CircuitDto
 {
@@ -42,6 +50,8 @@ public sealed class CircuitDto
     public List<int?>? Displays { get; set; }
     /// <summary>The player's ROMs and screens (a puzzle's locked ones come from the level). Null when there are none.</summary>
     public List<BlockDto>? Blocks { get; set; }
+    /// <summary>Packaged chips on a sandbox board, each with its own copy of its definition. Null when there are none.</summary>
+    public List<ChipPlacement>? Chips { get; set; }
     /// <summary>For an infinite board: the world cell at the top-left of <see cref="Tiles"/>, and its size.</summary>
     public int TilesX { get; set; }
     public int TilesY { get; set; }
@@ -153,6 +163,8 @@ public sealed class SaveData
     public List<Blueprint> Blueprints { get; set; } = new();
     /// <summary>Sandbox boards the player saved under a name, newest last.</summary>
     public List<NamedCircuit> SandboxSaves { get; set; } = new();
+    /// <summary>Packaged chips the player made in the sandbox, to place from the chips menu.</summary>
+    public List<ChipDef> Chips { get; set; } = new();
     static readonly JsonSerializerOptions Options = new() { WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     /// <summary>%LOCALAPPDATA%\GateGame\save.json, or the path in GATE_SAVE_PATH if set.</summary>

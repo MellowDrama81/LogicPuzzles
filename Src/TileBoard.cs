@@ -44,6 +44,7 @@ sealed class TileBoard
     static int OutOwner(int o) => -1_000_000 - o;
     static int DispOwner(int d) => -2_000_000 - d;
     static int BlockOwner(int b) => -3_000_000 - b;
+    static int ChipOwner(int k) => -4_000_000 - k;
 
     /// <summary>
     /// An 8-segment display (7 segments and a decimal point): a box DispW x DispH cells. Its eight pins are on its
@@ -518,6 +519,253 @@ sealed class TileBoard
         RebuildOwners();
     }
 
+    // ------------------------------------------------------------------ packaged chips
+
+    /// <summary>A chip slot: its definition, its simulation state, and its box's top-left world cell (null when off the board).</summary>
+    public sealed class BoardChip
+    {
+        public required ChipInst Inst;
+        public (int X, int Y)? Pos;
+        public ChipDef Def => Inst.Def;
+    }
+
+    readonly List<BoardChip> _chips = new();
+    public int ChipSlots => _chips.Count;
+    public BoardChip Chip(int k) => _chips[k];
+    public bool IsChipPlaced(int k) => k >= 0 && k < _chips.Count && _chips[k].Pos is not null;
+    public int PlacedChips => _chips.Count(c => c.Pos is not null);
+    /// <summary>Chip k's box top-left in array coordinates (check <see cref="IsChipPlaced"/> first).</summary>
+    public (int X, int Y) ChipOrigin(int k) => (_chips[k].Pos!.Value.X - OX, _chips[k].Pos!.Value.Y - OY);
+
+    /// <summary>
+    /// A chip's box in cells: wide enough for its name, and tall enough for its pins two cells apart, inputs
+    /// down the left side and outputs down the right.
+    /// </summary>
+    public static (int W, int H) ChipBox(ChipDef d) =>
+        (Math.Clamp(d.Name.Length + 4, 7, 20), Math.Max(5, 2 * Math.Max(d.Inputs.Count, d.Outputs.Count) + 1));
+
+    /// <summary>Pin k's cell for a chip whose box's top-left is (x,y): an input on the left, an output on the right.</summary>
+    public static (int X, int Y, byte Side) ChipPinCell(ChipDef d, int x, int y, int k, bool output)
+    {
+        var (bw, _) = ChipBox(d);
+        return output ? (x + bw, y + 1 + 2 * k, W) : (x - 1, y + 1 + 2 * k, E);
+    }
+
+    /// <summary>
+    /// Whether a chip can have its box's top-left at array cell (x,y): the box and its pin cells must be on the
+    /// board, the box clear of everything else and of every pin cell, and its pin cells free. self is the chip being
+    /// moved (-1 for a new one). Wires under the box are cleared when it is placed.
+    /// </summary>
+    public bool CanPlaceChip(int self, ChipDef def, int x, int y, int inputs, int outputs)
+    {
+        int me = self >= 0 ? ChipOwner(self) : int.MinValue;
+        var pins = new HashSet<int>();
+        foreach (var p in AllPins(inputs, outputs))
+        {
+            if (p.Kind is PinKind.ChipIn or PinKind.ChipOut && p.Index == self) continue;
+            var (qx, qy, _) = PinCell(p);
+            if (InBounds(qx, qy)) pins.Add(Index(qx, qy));
+        }
+        bool Open(int cx, int cy) => InBounds(cx, cy) && !pins.Contains(Index(cx, cy)) &&
+                                     (_owner[Index(cx, cy)] == Free || _owner[Index(cx, cy)] == me);
+        var (bw, bh) = ChipBox(def);
+        for (int j = 0; j < bh; j++)
+            for (int i = 0; i < bw; i++)
+                if (!Open(x + i, y + j)) return false;
+        for (int k = 0; k < def.Inputs.Count; k++)
+            if (ChipPinCell(def, x, y, k, false) is var (px, py, _) && !Open(px, py)) return false;
+        for (int k = 0; k < def.Outputs.Count; k++)
+            if (ChipPinCell(def, x, y, k, true) is var (px, py, _) && !Open(px, py)) return false;
+        return true;
+    }
+
+    /// <summary>Adds a chip slot (off the board), reusing a free one. Returns its index.</summary>
+    public int AddChip(ChipDef def)
+    {
+        var inst = new ChipInst(def);
+        int k = _chips.FindIndex(c => c.Pos is null);
+        if (k >= 0) { _chips[k].Inst = inst; return k; }
+        _chips.Add(new BoardChip { Inst = inst });
+        return _chips.Count - 1;
+    }
+
+    /// <summary>Puts chip k's box at array cell (x,y), clearing wire cells under it.</summary>
+    public void PlaceChip(int k, int x, int y)
+    {
+        _chips[k].Pos = (x + OX, y + OY);
+        RebuildOwners();
+        var (bw, bh) = ChipBox(_chips[k].Def);
+        for (int j = 0; j < bh; j++)
+            for (int i = 0; i < bw; i++)
+                if (InBounds(x + i, y + j)) Cell[Index(x + i, y + j)] = Empty;
+    }
+
+    public void RemoveChip(int k)
+    {
+        _chips[k].Pos = null;
+        RebuildOwners();
+    }
+
+    public List<ChipPlacement>? SerializeChips()
+    {
+        var list = _chips.Where(c => c.Pos is not null)
+            .Select(c => new ChipPlacement { Def = c.Def, X = c.Pos!.Value.X, Y = c.Pos!.Value.Y }).ToList();
+        return list.Count == 0 ? null : list;
+    }
+
+    /// <summary>Replaces the board's chips with saved ones. Call before cells.</summary>
+    public void LoadChips(List<ChipPlacement>? data)
+    {
+        _chips.Clear();
+        foreach (var c in data ?? [])
+            _chips.Add(new BoardChip { Inst = new ChipInst(c.Def), Pos = (c.X, c.Y) });
+        RebuildOwners();
+    }
+
+    /// <summary>
+    /// Packages the selection [x0..x1] x [y0..y1] (array cells) into a chip, using the wiring compiled into
+    /// <paramref name="c"/>. The selection's input terminals become the chip's inputs and its output terminals its
+    /// outputs, each in reading order (top to bottom, then left to right). Its gates and the gates of chips in it
+    /// become the chip's gates. Returns null and an error message when it can't be packaged.
+    /// </summary>
+    public (ChipDef? Def, string? Error) Package(Circuit c, int x0, int y0, int x1, int y1, Func<int, string> inName, Func<int, string> outName)
+    {
+        bool Inside(int x, int y) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
+        bool BoxTouches(int bx, int by, int bw, int bh) => bx <= x1 && bx + bw - 1 >= x0 && by <= y1 && by + bh - 1 >= y0;
+        bool BoxInside(int bx, int by, int bw, int bh) => Inside(bx, by) && Inside(bx + bw - 1, by + bh - 1);
+
+        for (int d = 0; d < _dispPos.Length; d++)
+            if (_dispPos[d] is { } p && BoxTouches(p.X - OX, p.Y - OY, DispW, DispH))
+                return (null, "A chip can hold gates, wires, inputs, outputs and other chips: move the display out of the selection");
+        foreach (var b in _blocks)
+            if (b.Pos is { } p && BoxTouches(p.X - OX, p.Y - OY, BlockBox(b.Mem.LogW, b.Mem.LogH).W, BlockBox(b.Mem.LogW, b.Mem.LogH).H))
+                return (null, "A chip can hold gates, wires, inputs, outputs and other chips: move the ROM or screen out of the selection");
+
+        var ins = Enumerable.Range(0, c.Inputs.Length).Where(i => IsTerminalPlaced(false, i) && PinCell(new PinRef(PinKind.LevelIn, i)) is var (x, y, _) && Inside(x, y))
+            .OrderBy(i => PinCell(new PinRef(PinKind.LevelIn, i)).Y).ThenBy(i => PinCell(new PinRef(PinKind.LevelIn, i)).X).ToList();
+        var outs = Enumerable.Range(0, c.OutputDrivers.Length).Where(o => IsTerminalPlaced(true, o) && PinCell(new PinRef(PinKind.LevelOut, o)) is var (x, y, _) && Inside(x, y))
+            .OrderBy(o => PinCell(new PinRef(PinKind.LevelOut, o)).Y).ThenBy(o => PinCell(new PinRef(PinKind.LevelOut, o)).X).ToList();
+        if (outs.Count == 0) return (null, "Put at least one output terminal inside the selection: a chip's outputs are its output terminals");
+
+        var gates = Enumerable.Range(0, GatePos.Length).Where(g => IsPlaced(g) && BoxInside(GatePos[g].X, GatePos[g].Y, Body, Body)).ToList();
+        // placed chips, in the order the circuit has them (see Compile)
+        var placed = Enumerable.Range(0, _chips.Count).Where(IsChipPlaced).ToList();
+        var chipsIn = new List<int>();   // circuit chip indices inside the selection
+        for (int ci = 0; ci < placed.Count; ci++)
+        {
+            var (bx, by) = ChipOrigin(placed[ci]);
+            var (bw, bh) = ChipBox(_chips[placed[ci]].Def);
+            if (BoxInside(bx, by, bw, bh)) chipsIn.Add(ci);
+            else if (BoxTouches(bx, by, bw, bh)) return (null, "A chip is only partly inside the selection: take it in whole or leave it out");
+        }
+        if (gates.Count == 0 && chipsIn.Count == 0) return (null, "There are no gates or chips inside the selection");
+
+        var def = new ChipDef
+        {
+            Inputs = ins.Select(inName).ToList(),
+            Outputs = outs.Select(outName).ToList(),
+        };
+        var gateIndex = new Dictionary<int, int>();
+        foreach (int g in gates) gateIndex[g] = gateIndex.Count;
+        // a nested chip's gates and wired-OR nets follow, each chip's in one run
+        var gateBase = new Dictionary<int, int>();
+        var orBase = new Dictionary<int, int>();
+        int nGates = gates.Count;
+        var ors = new List<List<string>>();
+        foreach (int ci in chipsIn)
+        {
+            gateBase[ci] = nGates;
+            nGates += c.Chips[ci].Def.GateCount;
+            orBase[ci] = ors.Count;
+            foreach (var o in c.Chips[ci].Def.OrNodes) ors.Add(null!);   // filled below
+        }
+        var fixedMasks = new int[nGates];
+        var drivers = new List<string?>[nGates];
+        string? error = null;
+        var orMap = new Dictionary<int, Node>();
+
+        // a driver in the board's circuit, as a node inside the new chip
+        Node Map(Node n)
+        {
+            switch (n.Kind)
+            {
+                case NodeKind.None: return Node.None;
+                case NodeKind.Gate:
+                    if (gateIndex.TryGetValue(n.Index, out int gi)) return Node.Gate(gi);
+                    error ??= "A wire comes in from a gate outside the selection: bring its signal in through an input terminal";
+                    return Node.None;
+                case NodeKind.LevelInput:
+                    int k = ins.IndexOf(n.Index);
+                    if (k >= 0) return Node.Input(k);
+                    error ??= "A wire comes in from an input terminal outside the selection: put it inside";
+                    return Node.None;
+                case NodeKind.Or:
+                    if (orMap.TryGetValue(n.Index, out var mapped)) return mapped;
+                    int w = ors.Count;
+                    ors.Add(null!);
+                    orMap[n.Index] = Node.Or(w);
+                    ors[w] = c.OrNets[n.Index].Select(m => ChipDef.Ref(Map(m))).OfType<string>().ToList();
+                    return Node.Or(w);
+                case NodeKind.Chip:
+                    var (ci, outK) = c.ChipOutput(n.Index);
+                    if (!chipsIn.Contains(ci))
+                    {
+                        error ??= "A wire comes in from a chip outside the selection: bring its signal in through an input terminal";
+                        return Node.None;
+                    }
+                    return Nested(ci, c.Chips[ci].Def.OutNodes[outK]);
+                default:
+                    error ??= "Something in the selection is wired to a part a chip can't hold";
+                    return Node.None;
+            }
+        }
+        // a node inside nested chip ci, as a node inside the new chip
+        Node Nested(int ci, Node n) => n.Kind switch
+        {
+            NodeKind.Gate => Node.Gate(gateBase[ci] + n.Index),
+            NodeKind.Or => Node.Or(orBase[ci] + n.Index),
+            NodeKind.LevelInput => Map(c.Chips[ci].InDrivers[n.Index]),
+            _ => Node.None,
+        };
+
+        foreach (int g in gates)
+        {
+            int gi = gateIndex[g];
+            for (int p = 0; p < GateCell.PinCount; p++)
+                if (c.Gates[g].Fixed[p]) fixedMasks[gi] |= 1 << p;
+            drivers[gi] = c.Gates[g].Drivers.Select(d => ChipDef.Ref(Map(d))).ToList();
+        }
+        foreach (int ci in chipsIn)
+        {
+            var nd = c.Chips[ci].Def;
+            for (int j = 0; j < nd.GateCount; j++)
+            {
+                fixedMasks[gateBase[ci] + j] = nd.Fixed[j];
+                drivers[gateBase[ci] + j] = nd.Drv[j].Select(d => ChipDef.Ref(Nested(ci, d))).ToList();
+            }
+            for (int m = 0; m < nd.OrNodes.Length; m++)
+                ors[orBase[ci] + m] = nd.OrNodes[m].Select(x => ChipDef.Ref(Nested(ci, x))).OfType<string>().ToList();
+        }
+        def.Outs = outs.Select(o => ChipDef.Ref(Map(c.OutputDrivers[o]))).ToList();
+        if (error is not null) return (null, error);
+        def.Fixed = fixedMasks.ToList();
+        def.Drivers = drivers.Select(d => d ?? new List<string?>(new string?[GateCell.PinCount])).ToList();
+        def.Ors = ors;
+
+        // an output wired straight to an input (no gate between) could make a loop with no gate in it outside
+        bool Direct(Node n, int depth) => depth < 64 && n.Kind switch
+        {
+            NodeKind.LevelInput => true,
+            NodeKind.Or => def.OrNodes[n.Index].Any(m => Direct(m, depth + 1)),
+            _ => false,
+        };
+        if (def.OutNodes.Any(n => Direct(n, 0)))
+            return (null, "An output is wired straight to an input: put a gate between them");
+        if (def.OutNodes.All(n => n.IsNone))
+            return (null, "No output is wired to anything inside the selection");
+        return (def, null);
+    }
+
     /// <summary>Terminal pin cells in world coordinates as [x0, y0, x1, y1, ...], null pairs for terminals off the board.</summary>
     public List<int?> SerializeTerminals(bool output) =>
         (output ? _outPos : _inPos).SelectMany(p => p is { } q ? new int?[] { q.X, q.Y } : new int?[] { null, null }).ToList();
@@ -611,6 +859,12 @@ sealed class TileBoard
             {
                 var (bw, bh) = BlockBox(_blocks[b].Mem.LogW, _blocks[b].Mem.LogH);
                 BlockRect((p.X - OX, p.Y - OY, bw, bh), BlockOwner(b));
+            }
+        for (int k = 0; k < _chips.Count; k++)
+            if (_chips[k].Pos is { } p)
+            {
+                var (bw, bh) = ChipBox(_chips[k].Def);
+                BlockRect((p.X - OX, p.Y - OY, bw, bh), ChipOwner(k));
             }
         for (int g = 0; g < GatePos.Length; g++)
         {
@@ -912,6 +1166,13 @@ sealed class TileBoard
                 var (bx, by) = BlockOrigin(p.Index);
                 return BlockPinCell(m.LogW, m.LogH, bx, by, p.Kind == PinKind.BlockOut ? -1 : p.Pin);
             }
+            case PinKind.ChipIn:
+            case PinKind.ChipOut:
+            {
+                if (!IsChipPlaced(p.Index)) return (-1, -1, 0);
+                var (bx, by) = ChipOrigin(p.Index);
+                return ChipPinCell(_chips[p.Index].Def, bx, by, p.Pin, p.Kind == PinKind.ChipOut);
+            }
             default: return (-1, -1, 0);
         }
     }
@@ -937,6 +1198,12 @@ sealed class TileBoard
             var m = _blocks[b].Mem;
             for (int k = 0; k < m.PinCount; k++) yield return new PinRef(PinKind.BlockIn, b, k);
             if (m.IsRom) yield return new PinRef(PinKind.BlockOut, b);
+        }
+        for (int k = 0; k < _chips.Count; k++)
+        {
+            if (_chips[k].Pos is null) continue;
+            for (int i = 0; i < _chips[k].Def.Inputs.Count; i++) yield return new PinRef(PinKind.ChipIn, k, i);
+            for (int o = 0; o < _chips[k].Def.Outputs.Count; o++) yield return new PinRef(PinKind.ChipOut, k, o);
         }
     }
 
@@ -973,6 +1240,7 @@ sealed class TileBoard
             UpdateTerminalRows();
         }
         _blocks.RemoveAll(s => !s.Locked);
+        _chips.Clear();
         RebuildOwners();
     }
 
@@ -1049,6 +1317,13 @@ sealed class TileBoard
         for (int k = 0; k < placed.Length; k++)
             if (_blocks[placed[k]].Mem.IsRom && PinNet(new PinRef(PinKind.BlockOut, placed[k])) is { } root)
                 Net(root).Drivers.Add(Node.Rom(k));
+        // and the placed chips; output o of the k-th is Node.Chip(its OutBase + o)
+        var placedChips = Enumerable.Range(0, _chips.Count).Where(IsChipPlaced).ToArray();
+        c.SetChips(placedChips.Select(k => _chips[k].Inst));
+        foreach (int k in placedChips)
+            for (int o = 0; o < _chips[k].Def.Outputs.Count; o++)
+                if (PinNet(new PinRef(PinKind.ChipOut, k, o)) is { } root)
+                    Net(root).Drivers.Add(Node.Chip(_chips[k].Inst.OutBase + o));
 
         var orNets = new List<Node[]>();
         foreach (var n in _nets.Values)
@@ -1075,6 +1350,9 @@ sealed class TileBoard
             var m = _blocks[b].Mem;
             for (int k = 0; k < m.PinCount; k++) m.Drivers[k] = DriverFor(new PinRef(PinKind.BlockIn, b, k));
         }
+        foreach (int k in placedChips)
+            for (int i = 0; i < _chips[k].Def.Inputs.Count; i++)
+                _chips[k].Inst.InDrivers[i] = DriverFor(new PinRef(PinKind.ChipIn, k, i));
         DisplayDrivers = Enumerable.Range(0, _dispPos.Length)
             .Select(d => Enumerable.Range(0, DispPins).Select(k => DriverFor(new PinRef(PinKind.DisplayIn, d, k))).ToArray()).ToArray();
 
@@ -1128,6 +1406,12 @@ sealed class TileBoard
             {
                 var (bw, bh) = BlockBox(blk.Mem.LogW, blk.Mem.LogH);
                 Add(q.X - OX - 1, q.Y - OY - 1, q.X - OX + bw, q.Y - OY + bh);
+            }
+        foreach (var chip in _chips)
+            if (chip.Pos is { } q)
+            {
+                var (bw, bh) = ChipBox(chip.Def);
+                Add(q.X - OX - 1, q.Y - OY, q.X - OX + bw, q.Y - OY + bh - 1);
             }
         for (int y = 0; y < Height; y++)
             for (int x = 0; x < Width; x++)

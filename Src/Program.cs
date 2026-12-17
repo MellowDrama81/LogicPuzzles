@@ -512,6 +512,121 @@ static partial class SelfTest
                 "rom: resizing keeps the bits that still fit");
         }
 
+        // packaged chips: a puzzle's routed solution, packaged, behaves exactly like the board it came from
+        {
+            (TileBoard T, Circuit C) Routed(string id)
+            {
+                var lv = Levels.All().First(l => l.Id == id);
+                var sol = Build(lv, Solutions[id]);
+                var t = Router.Solve(lv, sol, 3000, lv.Width, lv.Height)!.Value.Board;
+                var c = new Circuit(lv.Cols, lv.Rows, lv.Inputs.Length, lv.Outputs.Length);
+                for (int g = 0; g < c.Gates.Length; g++) Array.Copy(sol.Gates[g].Fixed, c.Gates[g].Fixed, GateCell.PinCount);
+                t.Compile(c);
+                return (t, c);
+            }
+            ChipDef? Pack(TileBoard t, Circuit c, string name)
+            {
+                var (def, err) = t.Package(c, 0, 0, t.Width - 1, t.Height - 1, i => "I" + i, o => "O" + o);
+                if (def is null) { Check(false, $"chip: packaging {name} failed: {err}"); return null; }
+                def.Name = name;
+                return def;
+            }
+            // a circuit holding only the chip, its pins wired to the circuit's inputs and outputs
+            Circuit Alone(ChipDef def)
+            {
+                var c = new Circuit(1, 1, def.Inputs.Count, def.Outputs.Count);
+                var inst = new ChipInst(def);
+                for (int k = 0; k < def.Inputs.Count; k++) inst.InDrivers[k] = Node.Input(k);
+                c.SetChips([inst]);
+                for (int k = 0; k < def.Outputs.Count; k++) c.OutputDrivers[k] = Node.Chip(inst.OutBase + k);
+                return c;
+            }
+            // drives both with the same random inputs, sometimes resetting, and compares outputs after every step
+            bool Same(Circuit a, Circuit b, int seed)
+            {
+                var rng = new Random(seed);
+                Array.Clear(a.Inputs); Array.Clear(b.Inputs);
+                a.ResetState(); b.ResetState();
+                for (int step = 0; step < 300; step++)
+                {
+                    if (rng.Next(40) == 0) { a.ResetState(); b.ResetState(); }
+                    if (rng.Next(3) == 0)
+                        for (int k = 0; k < a.Inputs.Length; k++) a.Inputs[k] = b.Inputs[k] = rng.Next(2) == 1;
+                    for (int k = 0; k < a.OutputDrivers.Length; k++)
+                        if (a.OutputValue(k) != b.OutputValue(k)) return false;
+                    a.Step(); b.Step();
+                }
+                return true;
+            }
+
+            var (ft, fc) = Routed("full");
+            if (Pack(ft, fc, "FULL ADDER") is { } full)
+            {
+                Check(full.Inputs.Count == 3 && full.Outputs.Count == 2 && full.GateCount == fc.UsedCount(),
+                    $"chip: a full adder packages to 3 in, 2 out, {full.GateCount} gates");
+                Check(Same(fc, Alone(full), 1), "chip: the full adder chip matches its board step for step");
+                var json = System.Text.Json.JsonSerializer.Serialize(full);
+                var back = System.Text.Json.JsonSerializer.Deserialize<ChipDef>(json)!;
+                Check(Same(fc, Alone(back), 2), "chip: a saved and reloaded chip still matches");
+            }
+            var (tt, tc) = Routed("toggle");
+            if (Pack(tt, tc, "TOGGLE") is { } toggle)
+                Check(Same(tc, Alone(toggle), 3), "chip: a sequential circuit (toggle) packages with its timing and memory");
+
+            var (nt, nc) = Routed("not");
+            if (Pack(nt, nc, "NOT") is { } not)
+            {
+                // two NOT chips in a row on a fresh board, then that board packaged: a chip made of chips
+                var b = new TileBoard(1, 1, 4, 1, 1, 60, 30);
+                var ip = b.PinCell(new PinRef(PinKind.LevelIn, 0));
+                var op = b.PinCell(new PinRef(PinKind.LevelOut, 0));
+                var (bw, _) = TileBoard.ChipBox(not);
+                int x1 = 20, x2 = x1 + bw + 6, y = ip.Y - 1;
+                Check(b.CanPlaceChip(-1, not, x1, y, 1, 1), "chip: fits on an empty board");
+                int k1 = b.AddChip(not); b.PlaceChip(k1, x1, y);
+                int k2 = b.AddChip(not);
+                Check(!b.CanPlaceChip(k2, not, x1 + 2, y + 1, 1, 1), "chip: can't overlap another chip");
+                b.PlaceChip(k2, x2, y);
+                var in1 = b.PinCell(new PinRef(PinKind.ChipIn, k1, 0));
+                var out1 = b.PinCell(new PinRef(PinKind.ChipOut, k1, 0));
+                var in2 = b.PinCell(new PinRef(PinKind.ChipIn, k2, 0));
+                var out2 = b.PinCell(new PinRef(PinKind.ChipOut, k2, 0));
+                Paint(b, (ip.X, ip.Y), (in1.X, in1.Y));
+                Paint(b, (out1.X, out1.Y), (in2.X, in2.Y));
+                Paint(b, (out2.X, out2.Y), (op.X - 2, out2.Y), (op.X - 2, op.Y), (op.X, op.Y));
+                var bc = new Circuit(1, 1, 1, 1);
+                int shorts = b.Compile(bc);
+                bool delay = shorts == 0 && bc.Chips.Length == 2;
+                bc.Inputs[0] = false; bc.ResetState();
+                for (int s = 0; s < 4; s++) bc.Step();
+                bool start = bc.OutputValue(0);
+                bc.Inputs[0] = true;
+                bc.Step();
+                bool after1 = bc.OutputValue(0);
+                bc.Step();
+                delay &= !start && !after1 && bc.OutputValue(0);
+                Check(delay, "chip: two NOT chips wired in a row pass the input through two steps later");
+                if (Pack(b, bc, "BUFFER") is { } buf)
+                {
+                    Check(buf.GateCount == 2 * not.GateCount, $"chip: a chip of chips holds their gates ({buf.GateCount})");
+                    Check(Same(bc, Alone(buf), 4), "chip: the chip made of chips matches its board step for step");
+                }
+                var copy = new TileBoard(1, 1, 4, 1, 1, 60, 30);
+                copy.LoadChips(b.SerializeChips());
+                copy.Load(b.Serialize());
+                var cc = new Circuit(1, 1, 1, 1);
+                copy.Compile(cc);
+                Check(cc.Chips.Length == 2 && Same(bc, cc, 5), "chip: chips on a saved board come back wired");
+
+                var (e1, err1) = b.Package(bc, x1, y, x2 - 1, y + 4, i => "I", o => "O");
+                Check(e1 is null && err1!.Contains("output"), "chip: refused without an output terminal in the selection");
+                b.RemoveChip(k2);
+                var rc = new Circuit(1, 1, 1, 1);
+                b.Compile(rc);
+                Check(rc.Chips.Length == 1, "chip: removed chips leave the circuit");
+            }
+        }
+
         // a screen: while WE is 1 it writes D to the addressed pixel; it has no output, so it can't be read back
         {
             var sc = new Circuit(1, 1, 4, 0);
