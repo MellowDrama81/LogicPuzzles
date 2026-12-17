@@ -10,38 +10,6 @@
     <AssemblyName>Gates</AssemblyName>
   </PropertyGroup>
 
-  <ItemGroup>
-    <PackageReference Include="Silk.NET.Vulkan" Version="2.22.0" />
-    <PackageReference Include="Silk.NET.Vulkan.Extensions.KHR" Version="2.22.0" />
-    <PackageReference Include="Silk.NET.Vulkan.Extensions.EXT" Version="2.22.0" />
-    <PackageReference Include="Silk.NET.Windowing" Version="2.22.0" />
-    <PackageReference Include="Silk.NET.Input" Version="2.22.0" />
-  </ItemGroup>
-
-  <!-- The Vulkan renderer, 2D batch, font and shaders are shared with GATE (one folder up). -->
-  <ItemGroup>
-    <Compile Include="..\Src\Rendering\*.cs" Link="Rendering\%(Filename)%(Extension)" />
-  </ItemGroup>
-
-  <PropertyGroup>
-    <GlslcPath Condition="'$(GlslcPath)' == '' And '$(VULKAN_SDK)' != '' And Exists('$(VULKAN_SDK)\Bin\glslc.exe')">$(VULKAN_SDK)\Bin\glslc.exe</GlslcPath>
-    <GlslcPath Condition="'$(GlslcPath)' == ''">glslc</GlslcPath>
-    <ShaderOutDir>$(BaseIntermediateOutputPath)shaders\</ShaderOutDir>
-  </PropertyGroup>
-
-  <ItemGroup>
-    <Shader Include="..\Shaders\*.vert;..\Shaders\*.frag" />
-  </ItemGroup>
-
-  <Target Name="CompileShaders" BeforeTargets="BeforeBuild" Inputs="@(Shader)" Outputs="@(Shader->'$(ShaderOutDir)%(Filename)%(Extension).spv')">
-    <MakeDir Directories="$(ShaderOutDir)" />
-    <Exec Command="&quot;$(GlslcPath)&quot; &quot;%(Shader.FullPath)&quot; -O -o &quot;$(ShaderOutDir)%(Shader.Filename)%(Shader.Extension).spv&quot;" />
-  </Target>
-
-  <Target Name="EmbedShaders" AfterTargets="CompileShaders" BeforeTargets="BeforeBuild">
-    <ItemGroup>
-      <EmbeddedResource Include="@(Shader->'$(ShaderOutDir)%(Filename)%(Extension).spv')" LogicalName="%(Filename)%(Extension).spv" />
-    </ItemGroup>
-  </Target>
+  <Import Project="..\Shared\Rendering.props" />
 
 </Project>

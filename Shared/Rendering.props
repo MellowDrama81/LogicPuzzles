@@ -1,21 +1,10 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project>
 
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <RootNamespace>Gate</RootNamespace>
-    <AssemblyName>Gate</AssemblyName>
-  </PropertyGroup>
-
-  <!-- Gates/ is a separate game with its own project -->
-  <ItemGroup>
-    <Compile Remove="Gates\**" />
-    <None Remove="Gates\**" />
-    <EmbeddedResource Remove="Gates\**" />
-  </ItemGroup>
+  <!--
+    The Vulkan renderer both games use: imported by Gate\Gate.csproj and Gates\Gates.csproj.
+    It links the shared C# files into the project, compiles the GLSL shaders to SPIR-V with glslc
+    (Vulkan SDK) and embeds them in the assembly, where VulkanRenderer loads them by name.
+  -->
 
   <ItemGroup>
     <PackageReference Include="Silk.NET.Vulkan" Version="2.22.0" />
@@ -25,7 +14,10 @@
     <PackageReference Include="Silk.NET.Input" Version="2.22.0" />
   </ItemGroup>
 
-  <!-- GLSL shaders are compiled to SPIR-V with glslc (Vulkan SDK) and embedded in the assembly. -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)Rendering\*.cs" Link="Rendering\%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <PropertyGroup>
     <GlslcPath Condition="'$(GlslcPath)' == '' And '$(VULKAN_SDK)' != '' And Exists('$(VULKAN_SDK)\Bin\glslc.exe')">$(VULKAN_SDK)\Bin\glslc.exe</GlslcPath>
     <GlslcPath Condition="'$(GlslcPath)' == ''">glslc</GlslcPath>
@@ -33,8 +25,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Shader Include="Shaders\*.vert;Shaders\*.frag" />
-    <None Remove="Shaders\**" />
+    <Shader Include="$(MSBuildThisFileDirectory)Shaders\*.vert;$(MSBuildThisFileDirectory)Shaders\*.frag" />
   </ItemGroup>
 
   <Target Name="CompileShaders" BeforeTargets="BeforeBuild" Inputs="@(Shader)" Outputs="@(Shader->'$(ShaderOutDir)%(Filename)%(Extension).spv')">

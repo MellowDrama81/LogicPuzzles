@@ -1,6 +1,6 @@
 # GATES
 
-A second logic puzzle game, played on a hex-grid circuit board. C# (.NET 8), drawn with the same Vulkan renderer as GATE (`..\Src\Rendering` and `..\Shaders` are linked into this project, not copied).
+A second logic puzzle game, played on a hex-grid circuit board. C# (.NET 8), drawn with the same Vulkan renderer as GATE (`..\Shared`: `Rendering.props` links its code and shaders into this project, not copies).
 
 ## The gate
 
