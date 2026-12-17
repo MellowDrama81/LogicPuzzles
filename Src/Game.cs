@@ -141,6 +141,7 @@ public sealed class Game
     bool _showSaves;                          // the sandbox's named-saves menu
     bool _namingSave;                         // the name prompt is for a sandbox save, not a blueprint
     float _savesScroll;
+    NamedCircuit? _confirmDelete;             // the save whose DEL was clicked, waiting for YES or NO
     bool Overlay => _showLevels || _showBlueprints || _showSaves || _naming is not null;    string _toast = "";
     double _toastT;
     Color4 _toastColor = Theme.Text;
@@ -1144,7 +1145,7 @@ public sealed class Game
                 break;
             case Key.S when ctrl && ShiftDown() && _inSandbox: BeginNamingSave(); break;
             case Key.S when ctrl: SaveSelectionAsBlueprint(); break;
-            case Key.O when _inSandbox: _showSaves = !_showSaves; _savesScroll = 0; break;
+            case Key.O when _inSandbox: _showSaves = !_showSaves; _savesScroll = 0; _confirmDelete = null; break;
             case Key.A when ctrl: SelectAll(); break;
             case Key.Delete:
             case Key.Backspace: DeleteSelection(); break;
@@ -1158,6 +1159,7 @@ public sealed class Game
             case Key.Escape:
                 if (_painting) CancelPaint(); else if (_gateDragging || _termDragging) _gateDragging = _termDragging = _leftDown = false;
                 else if (_showBlueprints) _showBlueprints = false;
+                else if (_confirmDelete is not null) _confirmDelete = null;
                 else if (_showSaves) _showSaves = false;
                 else if (_pasting is not null) _pasting = null;
                 else if (_hasSel) _hasSel = _selecting = false;
@@ -1524,7 +1526,7 @@ public sealed class Game
             items.Add(("<", () => LoadLevel(_li - 1), _li > 0));
             items.Add((">", () => LoadLevel(_li + 1), _li < _levels.Count - 1 && IsUnlocked(_li + 1)));
         }
-        else items.Add(("SAVES", () => { _showSaves = true; _savesScroll = 0; }, true));
+        else items.Add(("SAVES", () => { _showSaves = true; _savesScroll = 0; _confirmDelete = null; }, true));
         items.AddRange(new List<(string Label, Action Action, bool Enabled)>
         {
             ("UNDO", Undo, _undo.Count > 0),
@@ -1999,6 +2001,7 @@ public sealed class Game
 
     void DrawSavesMenu()
     {
+        if (_confirmDelete is not null && !_save.SandboxSaves.Contains(_confirmDelete)) _confirmDelete = null;
         _b.Rect(0, 0, _W, _H, new Color4(0, 0, 0, 0.65f));
         var list = _save.SandboxSaves;
         const float rh = 56, gap = 8;
@@ -2033,13 +2036,25 @@ public sealed class Game
             _b.Text(entry.Name, r.X + 14, r.Y + 12, 2, Theme.Text);
             int gates = entry.GateCount;
             _b.Text($"{gates} GATE{(gates == 1 ? "" : "S")}  -  {entry.Saved:yyyy-MM-dd HH:mm}", r.X + 14, r.Y + 34, 1.5f, Theme.Dim2);
-            Button(new RectF(r.Right - 56, r.Y + (rh - 26) / 2, 46, 26), "DEL", () =>
+            float by = r.Y + (rh - 26) / 2;
+            if (ReferenceEquals(_confirmDelete, entry))
             {
-                Toast($"Deleted {list[index].Name}", Theme.Dim2);
-                list.RemoveAt(index);
-                _save.Write();
-            }, scale: 1.5f);
-            _buttons.Add((r, () => LoadNamedSave(list[index])));
+                // deleting can't be undone, so it takes a second click
+                _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 8, 2, Theme.Fail);
+                _b.Text("DELETE FOR GOOD?", r.Right - 56 - 56 - 16 - Batch2D.TextWidth("DELETE FOR GOOD?", 1.5f) - 10, by + 8, 1.5f, Theme.Fail);
+                Button(new RectF(r.Right - 56 - 56 - 10, by, 56, 26), "YES", () =>
+                {
+                    Toast($"Deleted {entry.Name}", Theme.Dim2);
+                    list.Remove(entry);
+                    _confirmDelete = null;
+                    _save.Write();
+                }, scale: 1.5f);
+                Button(new RectF(r.Right - 56, by, 46, 26), "NO", () => _confirmDelete = null, scale: 1.5f);
+                _buttons.Add((r, () => _confirmDelete = null));
+                continue;
+            }
+            Button(new RectF(r.Right - 56, by, 46, 26), "DEL", () => _confirmDelete = entry, scale: 1.5f);
+            _buttons.Add((r, () => { if (_confirmDelete is not null) _confirmDelete = null; else LoadNamedSave(list[index]); }));
         }
     }
 
