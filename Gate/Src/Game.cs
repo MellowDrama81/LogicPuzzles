@@ -132,6 +132,10 @@ public sealed class Game
     BlockKind _newKind;                      // what a drag from the palette places
     readonly int[] _newLogW = [3, 3], _newLogH = [3, 3];   // size of the next ROM / screen from the palette, as log2
     (int X, int Y) _blockGrab;               // grabbed cell relative to the block box's top-left cell
+    int _resizing = -1;                      // block whose corner grip is being dragged, its size then (log2) and where the drag began
+    (int W, int H) _resizeLog0;
+    Vector2 _resizeFrom;
+    float _sizeWheel;                        // wheel movement over the ROM / SCREEN palette not yet a whole step
     int _romPaint = -1;                      // ROM whose bits the press is setting, and the value it sets them to
     // packaged chips (sandbox): the chips menu, packaging a selection, placing and moving chips
     bool _showChips;
@@ -277,7 +281,7 @@ public sealed class Game
         _scroll = 0;
         _steps = 0;
         _painting = _leftDown = _rightDown = _gateDragging = _termDragging = _dispDragging = _blockDragging = _panning = false;
-        _romPaint = -1;
+        _romPaint = _resizing = -1;
         _chipDragging = false;
         _placingChip = null;
         _hasSel = _selecting = false;
@@ -690,7 +694,7 @@ public sealed class Game
 
         // grow the board to cover the view (plus a margin), but never in the middle of a stroke or drag:
         // growing to the left or up shifts every array coordinate the input code may be holding
-        if (_leftDown || _rightDown || _painting || _gateDragging || _termDragging || _dispDragging || _blockDragging || _romPaint >= 0 || _chipDragging || _board.W <= 0) return;
+        if (_leftDown || _rightDown || _painting || _gateDragging || _termDragging || _dispDragging || _blockDragging || _romPaint >= 0 || _resizing >= 0 || _chipDragging || _board.W <= 0) return;
         int pad = _pasting is { } bp ? Math.Max(bp.W, bp.H) : 0;   // room for a paste ghost at the edge of the view
         int margin = 6 + pad;
         float halfW = _board.W / 2 / _zoom, halfH = _board.H / 2 / _zoom;
@@ -861,6 +865,50 @@ public sealed class Game
         for (int b = 0; b < _tiles.BlockSlots; b++)
             if (_tiles.IsBlockPlaced(b) && BlockRect(b).Contains(m)) return b;
         return -1;
+    }
+
+    /// <summary>The resize grip in an editable block's bottom-right corner (a border cell, clear of its bits and pins).</summary>
+    RectF GripRect(int b)
+    {
+        var r = BlockRect(b);
+        float s = MathF.Max(_t, 12);
+        return new RectF(r.Right - s, r.Bottom - s, s, s);
+    }
+
+    /// <summary>The editable block whose resize grip is under the mouse, or -1.</summary>
+    int GripAt(Vector2 m)
+    {
+        for (int b = 0; b < _tiles.BlockSlots; b++)
+            if (_tiles.IsBlockPlaced(b) && !_tiles.Block(b).Locked && GripRect(b).Contains(m)) return b;
+        return -1;
+    }
+
+    /// <summary>Cells of drag per doubling or halving when resizing a block by its grip.</summary>
+    const float ResizeStep = 3;
+
+    /// <summary>The size (log2) the grip drag asks for, and whether the block fits at that size where it is.</summary>
+    (int LogW, int LogH, bool Ok) ResizeTarget()
+    {
+        int lw = Math.Clamp(_resizeLog0.W + (int)MathF.Round((_mouse.X - _resizeFrom.X) / _t / ResizeStep), 0, MemBlock.MaxLog);
+        int lh = Math.Clamp(_resizeLog0.H + (int)MathF.Round((_mouse.Y - _resizeFrom.Y) / _t / ResizeStep), 0, MemBlock.MaxLog);
+        var (x, y) = _tiles.BlockOrigin(_resizing);
+        bool ok = _tiles.CanPlaceBlock(_resizing, _tiles.Block(_resizing).Mem.Kind, lw, lh, x, y, _c.Inputs.Length, _c.OutputDrivers.Length);
+        return (lw, lh, ok);
+    }
+
+    /// <summary>Ends a grip drag: gives the block the size it asked for, if it fits.</summary>
+    void FinishResize()
+    {
+        int b = _resizing;
+        var (lw, lh, ok) = ResizeTarget();
+        _resizing = -1;
+        var m = _tiles.Block(b).Mem;
+        if (lw == m.LogW && lh == m.LogH) return;
+        if (!ok) { Toast("No room for it at that size: its box and pins would hit something", Theme.Warn); return; }
+        var before = Snapshot();
+        if (!_tiles.ResizeBlock(b, lw, lh, _c.Inputs.Length, _c.OutputDrivers.Length)) return;
+        _undo.Push(before);
+        Changed();
     }
 
     /// <summary>The bit of an editable (sandbox) ROM under the mouse: the ROM and the bit's index, or null.</summary>
@@ -1055,6 +1103,16 @@ public sealed class Game
             }
             _hasSel = false;
 
+            if (_board.Contains(_mouse) && !OverPalette(_mouse) && HitPin(_mouse).Kind == PinKind.None && GripAt(_mouse) is var grip and >= 0)
+            {
+                // a ROM's or screen's corner grip: drag to double or halve its width and height
+                var gm = _tiles.Block(grip).Mem;
+                _resizing = grip;
+                _resizeLog0 = (gm.LogW, gm.LogH);
+                _resizeFrom = _mouse;
+                return;
+            }
+
             if (_board.Contains(_mouse) && !OverPalette(_mouse) && HitPin(_mouse).Kind == PinKind.None && RomBitAt(_mouse) is var (rb, bit))
             {
                 // a sandbox ROM's bits: a click flips one, a drag sets every bit it passes to that value
@@ -1098,6 +1156,7 @@ public sealed class Game
             if (_painting) { CancelPaint(); return; }
             if (_gateDragging || _termDragging || _dispDragging || _blockDragging || _chipDragging) { _gateDragging = _termDragging = _dispDragging = _blockDragging = _chipDragging = _leftDown = false; return; }
             if (_placingChip is not null) { _placingChip = null; return; }
+            if (_resizing >= 0) { _resizing = -1; return; }
             if (_romPaint >= 0) return;
             if (_naming is not null) return;
             if (_showLevels || _showBlueprints || _showSaves || _showChips) { _showLevels = _showBlueprints = _showSaves = _showChips = false; return; }
@@ -1722,6 +1781,11 @@ public sealed class Game
             _romPaint = -1;
             return;
         }
+        if (button == MouseButton.Left && _resizing >= 0)
+        {
+            FinishResize();
+            return;
+        }
         if (button != MouseButton.Left || !_leftDown) return;
         _leftDown = false;
 
@@ -1808,6 +1872,18 @@ public sealed class Game
         if (_showBlueprints) { _bpScroll = MathF.Max(0, _bpScroll - dy * 40); return; }
         if (_showSaves) { _savesScroll = MathF.Max(0, _savesScroll - dy * 40); return; }
         if (_showChips) { _chipScroll = MathF.Max(0, _chipScroll - dy * 40); return; }
+        if (_tiles.FreeTerminals && !Overlay && (_paletteRom.Contains(_mouse) || _paletteScreen.Contains(_mouse)))
+        {
+            // the wheel over ROM / SCREEN sets the next one's size: up doubles, down halves; the height, or the width with Shift
+            // (touchpads send small fractions of a notch: one step per whole notch)
+            _sizeWheel += dy;
+            int step = (int)_sizeWheel, k = (int)(_paletteRom.Contains(_mouse) ? BlockKind.Rom : BlockKind.Screen);
+            _sizeWheel -= step;
+            if (step == 0) return;
+            if (ShiftDown()) _newLogW[k] = Math.Clamp(_newLogW[k] + step, 0, MemBlock.MaxLog);
+            else _newLogH[k] = Math.Clamp(_newLogH[k] + step, 0, MemBlock.MaxLog);
+            return;
+        }
         if (_side.Contains(_mouse)) _scroll -= dy * 3;
         else if (_tiles.Infinite && _board.Contains(_mouse) && !Overlay) ZoomAt(_mouse, MathF.Pow(1.15f, dy));
     }
@@ -1867,7 +1943,7 @@ public sealed class Game
             case Key.R when !ctrl: ResetSim(); break;
             case Key.Home when _tiles.Infinite: RecenterCamera(); break;
             case Key.Escape:
-                if (_painting) CancelPaint(); else if (_gateDragging || _termDragging || _dispDragging || _blockDragging || _chipDragging) _gateDragging = _termDragging = _dispDragging = _blockDragging = _chipDragging = _leftDown = false;
+                if (_painting) CancelPaint(); else if (_resizing >= 0) _resizing = -1; else if (_gateDragging || _termDragging || _dispDragging || _blockDragging || _chipDragging) _gateDragging = _termDragging = _dispDragging = _blockDragging = _chipDragging = _leftDown = false;
                 else if (_showChips && _confirmDeleteChip is not null) _confirmDeleteChip = null;
                 else if (_showChips) _showChips = false;
                 else if (_placingChip is not null) _placingChip = null;
@@ -2020,6 +2096,7 @@ public sealed class Game
         if (_termDragging) DrawTermGhost();
         if (_dispDragging) DrawDispGhost();
         if (_blockDragging) DrawBlockGhost();
+        if (_resizing >= 0) DrawResizeGhost();
         if (_chipDragging) DrawChipGhost(_tiles.Chip(_dragChip).Def, ChipDropTarget().Pos, ChipDropTarget().Ok);
         if (_placingChip is { } pc && !Overlay && _board.Contains(_mouse))
         {
@@ -2158,6 +2235,29 @@ public sealed class Game
         _b.RoundRectOutline(x0, y0, w, h, 6, 2, col);
     }
 
+    /// <summary>The box a block being resized by its grip would have, with the size it would be.</summary>
+    void DrawResizeGhost()
+    {
+        var (lw, lh, ok) = ResizeTarget();
+        var m = _tiles.Block(_resizing).Mem;
+        bool same = lw == m.LogW && lh == m.LogH;
+        var (x, y) = _tiles.BlockOrigin(_resizing);
+        var (bw, bh) = TileBoard.BlockBox(lw, lh);
+        var col = !ok ? Theme.Fail : Theme.Accent;
+        float x0 = _gx + x * _t, y0 = _gy + y * _t, w = bw * _t, h = bh * _t;
+        if (!same)
+        {
+            _b.RoundRect(x0, y0, w, h, 6, col.WithAlpha(0.18f));
+            _b.RoundRectOutline(x0, y0, w, h, 6, 2, col);
+        }
+        // the size, beside the mouse
+        string label = $"{1 << lw}X{1 << lh}";
+        float lx = _mouse.X + 16, ly = _mouse.Y + 12, lwid = Batch2D.TextWidth(label, 2) + 16;
+        _b.RoundRect(lx, ly, lwid, 26, 5, Theme.Panel);
+        _b.RoundRectOutline(lx, ly, lwid, 26, 5, 1.5f, col);
+        _b.Text(label, lx + 8, ly + 6, 2, same ? Theme.Dim2 : ok ? Theme.Text : Theme.Fail);
+    }
+
     /// <summary>
     /// A ROM or screen: a panel with its bit grid and pin names. A ROM's set bits are blue and the bit its address
     /// points at is outlined. A screen's lit pixels are green; on a puzzle row that checks the screen, pixels that
@@ -2199,6 +2299,19 @@ public sealed class Game
         var ac = (X: g.X + addr % m.W * px, Y: g.Y + addr / m.W * py);
         _b.RectOutline(ac.X, ac.Y, px, py, MathF.Max(1, MathF.Min(px, py) * 0.15f),
             m.IsRom ? (m.Output ? Theme.On : Theme.Warn) : (_c.Value(m.Drivers[m.PinWE]) ? Theme.Warn : Theme.Dim));
+
+        // the resize grip, while the mouse is over the block: three short diagonal lines in its corner
+        if ((hover && _resizing < 0) || _resizing == b)
+        {
+            var gr = GripRect(b);
+            var gc = GripRect(b).Contains(_mouse) || _resizing == b ? Theme.Accent : Theme.Dim;
+            float gx = gr.Right - 3, gy = gr.Bottom - 3, gs = gr.W - 4;
+            for (int i = 1; i <= 3; i++)
+            {
+                float d = gs * i / 3;
+                _b.Line(new Vector2(gx - d, gy), new Vector2(gx, gy - d), 1.5f, gc);
+            }
+        }
 
         // pin names in the border, beside each pin
         float ls = Math.Clamp(_t * 0.075f, 0.5f, 1.4f);
@@ -2798,6 +2911,8 @@ public sealed class Game
         if (_chipDragging) return "Moving a chip. Wires under its box are cleared (amber outline). Esc cancels.";
         if (_chipButton.Contains(_mouse))
             return "Your chips (K). To make one, Shift+drag over a circuit with its input and output terminals, then press Ctrl+P.";
+        if (_resizing >= 0)
+            return "Resizing: drag right or down to double the width or height, left or up to halve it. Right-click or Esc cancels.";
         if (_blockDragging)
         {
             var (kind, _, _) = DragBlockShape();
@@ -2808,9 +2923,9 @@ public sealed class Game
                 : "Moving it. Wires under its box are cleared (amber outline). Drop on the palette to remove it. Esc cancels.";
         }
         if (_paletteRom.Contains(_mouse))
-            return "Drag a read-only memory onto the grid; Q shows the bit at the row and column address. [ ] change the width, - = the height.";
+            return "Drag a read-only memory onto the grid; Q shows the bit at the row and column address. Mouse wheel sets the height, Shift+wheel the width (or [ ] - =).";
         if (_paletteScreen.Contains(_mouse))
-            return "Drag a pixel screen onto the grid: while WE is 1 it sets the pixel at the address to D. It can't be read back. [ ] width, - = height.";
+            return "Drag a pixel screen onto the grid: while WE is 1 it sets the pixel at the address to D. It can't be read back. Mouse wheel sets the height, Shift+wheel the width (or [ ] - =).";
         if (_paletteDisp.Contains(_mouse))
             return "Drag an 8-segment display onto the grid. Its pins A B C D E F G DP are along the bottom, so displays can stand side by side. Right-click one to remove it.";
         if (_paletteIn.Contains(_mouse) || _paletteOut.Contains(_mouse))
@@ -2877,10 +2992,10 @@ public sealed class Game
             if (m.IsRom)
                 return bb.Locked
                     ? $"This puzzle's {BlockName(m)}: read only. The address points at {at}, which holds {(m.Bits[a] ? 1 : 0)}."
-                    : $"{BlockName(m)}: the address points at {at}, which holds {(m.Bits[a] ? 1 : 0)}. Click or drag over bits to set them, drag the border to move. [ ] - = resize, right-click removes.";
+                    : $"{BlockName(m)}: the address points at {at}, which holds {(m.Bits[a] ? 1 : 0)}. Click or drag over bits to set them, drag the border to move, drag the corner grip to resize. Right-click removes.";
             return bb.Locked
                 ? $"This puzzle's {BlockName(m)}: the address points at {at}. While WE is 1 that pixel takes D. The test rows check the picture."
-                : $"{BlockName(m)}: the address points at {at}. While WE is 1 that pixel takes D; it can't be read back. Drag to move, [ ] - = resize, right-click removes.";
+                : $"{BlockName(m)}: the address points at {at}. While WE is 1 that pixel takes D; it can't be read back. Drag to move, drag the corner grip to resize. Right-click removes.";
         }
         if (DisplayAt(_mouse) is var disp and >= 0)
         {
