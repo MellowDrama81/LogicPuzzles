@@ -45,14 +45,26 @@ sealed class TileBoard
     static int DispOwner(int d) => -2_000_000 - d;
 
     /// <summary>
-    /// An 8-segment display (7 segments and a decimal point): a box DispW x DispH cells with its eight pins down
-    /// its left side, two cells apart, in the order a b c d e f g dp. On a puzzle it is the level's 8 outputs
-    /// (fixed on the right edge, see <see cref="DisplayOutputs"/>); in the sandbox the player places displays.
+    /// An 8-segment display (7 segments and a decimal point): a box DispW x DispH cells. Its eight pins are on its
+    /// top and bottom edges, two cells apart, so displays can stand side by side to show a number of several
+    /// digits. Top, left to right: F A G B (the upper segments); bottom: E D C DP. On a puzzle it is the level's 8
+    /// outputs, fixed on the board (see <see cref="DisplayOutputs"/>); in the sandbox the player places displays.
     /// </summary>
-    public const int DispW = 7, DispH = 17, DispPins = 8;
+    public const int DispW = 9, DispH = 13, DispPins = 8;
     public static readonly string[] SegmentNames = ["A", "B", "C", "D", "E", "F", "G", "DP"];
-    /// <summary>The level's outputs are one display's segments: their pin cells sit two apart down the right edge.</summary>
+    /// <summary>Where segment k's pin is: on the top edge or the bottom one, and which of the four pin columns.</summary>
+    public static readonly (bool Top, int Col)[] SegmentPin =
+        [(true, 1), (true, 3), (false, 2), (false, 1), (false, 0), (true, 0), (true, 2), (false, 3)];
+    /// <summary>Segment k's pin cell for a display box whose top-left is (x,y), and the side facing the box.</summary>
+    public static (int X, int Y, byte Side) DisplayPinCell(int x, int y, int k)
+    {
+        var (top, col) = SegmentPin[k];
+        return (x + 1 + 2 * col, top ? y - 1 : y + DispH, top ? S : N);
+    }
+    /// <summary>The level's outputs are one display's segments, at a fixed place on the board (<see cref="PuzzleDisplay"/>).</summary>
     public readonly bool DisplayOutputs;
+    /// <summary>A puzzle display's box top-left cell: near the board's right edge, centred vertically.</summary>
+    public (int X, int Y) PuzzleDisplay { get; }
     /// <summary>Each placed display's box top-left cell in world coordinates, or null when it isn't on the board.</summary>
     (int X, int Y)?[] _dispPos = [];
     /// <summary>What each display pin reads after <see cref="Compile"/>: [display][segment].</summary>
@@ -134,9 +146,19 @@ sealed class TileBoard
         _inPos = new (int X, int Y)?[inputs];
         _outPos = new (int X, int Y)?[outputs];
         var inRows = TerminalRows(inputs, h);
-        var outRows = DisplayOutputs ? DisplayRows(h) : TerminalRows(outputs, h);
+        var outRows = TerminalRows(outputs, h);
         _defaultIn = Enumerable.Range(0, inputs).Select(i => (0, inRows[i])).ToArray();
         _defaultOut = Enumerable.Range(0, outputs).Select(o => (w - 1, outRows[o])).ToArray();
+        if (DisplayOutputs)
+        {
+            // the outputs are the pin cells of a display on the board, two cells in from the right edge
+            PuzzleDisplay = (w - 2 - DispW, (h - DispH) / 2);
+            _defaultOut = Enumerable.Range(0, outputs).Select(o =>
+            {
+                var (x, y, _) = DisplayPinCell(PuzzleDisplay.X, PuzzleDisplay.Y, o);
+                return (x, y);
+            }).ToArray();
+        }
         if (!FreeTerminals)
         {
             for (int i = 0; i < inputs; i++) _inPos[i] = _defaultIn[i];
@@ -273,7 +295,7 @@ sealed class TileBoard
     public (int X, int Y) DisplayOrigin(int d) => (_dispPos[d]!.Value.X - OX, _dispPos[d]!.Value.Y - OY);
 
     /// <summary>
-    /// Whether display d can have its box's top-left at array cell (x,y): the box and its pin column must be on the
+    /// Whether display d can have its box's top-left at array cell (x,y): the box and its pin cells must be on the
     /// board, the box clear of gates, terminals, other displays and every pin cell, and its pin cells free.
     /// Wires under the box are cleared when it is placed.
     /// </summary>
@@ -294,7 +316,10 @@ sealed class TileBoard
             for (int i = 0; i < DispW; i++)
                 if (!Open(x + i, y + j)) return false;
         for (int k = 0; k < DispPins; k++)
-            if (!Open(x - 1, y + 1 + 2 * k)) return false;
+        {
+            var (px, py, _) = DisplayPinCell(x, y, k);
+            if (!Open(px, py)) return false;
+        }
         return true;
     }
 
@@ -416,6 +441,7 @@ sealed class TileBoard
             for (int d = 0; d < _dispPos.Length; d++)
                 if (_dispPos[d] is { } p) BlockRect((p.X - OX, p.Y - OY, DispW, DispH), DispOwner(d));
         }
+        if (DisplayOutputs) BlockRect((PuzzleDisplay.X, PuzzleDisplay.Y, DispW, DispH), OutOwner(0));
         for (int g = 0; g < GatePos.Length; g++)
         {
             if (!IsPlaced(g)) continue;
@@ -433,12 +459,6 @@ sealed class TileBoard
                 if (InBounds(x, y)) _owner[Index(x, y)] = owner;
     }
 
-    /// <summary>A puzzle display's pin rows: two apart, centred on the board's height.</summary>
-    static int[] DisplayRows(int height)
-    {
-        int start = Math.Max(0, (height - (2 * DispPins - 1)) / 2);
-        return Enumerable.Range(0, DispPins).Select(k => Math.Min(start + 2 * k, height - 1)).ToArray();
-    }
 
     internal static int[] TerminalRows(int count, int height)
     {
@@ -710,9 +730,10 @@ sealed class TileBoard
             case PinKind.LevelIn:
                 return p.Index < _inPos.Length && _inPos[p.Index] is { } i ? (i.X - OX, i.Y - OY, W) : (-1, -1, (byte)0);
             case PinKind.LevelOut:
+                if (DisplayOutputs) return DisplayPinCell(PuzzleDisplay.X, PuzzleDisplay.Y, p.Index);
                 return p.Index < _outPos.Length && _outPos[p.Index] is { } o ? (o.X - OX, o.Y - OY, E) : (-1, -1, (byte)0);
             case PinKind.DisplayIn:
-                return p.Index < _dispPos.Length && _dispPos[p.Index] is { } dp ? (dp.X - OX - 1, dp.Y - OY + 1 + 2 * p.Pin, E) : (-1, -1, (byte)0);
+                return p.Index < _dispPos.Length && _dispPos[p.Index] is { } dp ? DisplayPinCell(dp.X - OX, dp.Y - OY, p.Pin) : (-1, -1, (byte)0);
             default: return (-1, -1, 0);
         }
     }
@@ -904,7 +925,7 @@ sealed class TileBoard
         foreach (var (gx, gy) in GatePos)
             if (gx >= 0) Add(gx - 1, gy - 1, gx + Body, gy + Body);
         foreach (var p in _dispPos)
-            if (p is { } q) Add(q.X - OX - 1, q.Y - OY, q.X - OX + DispW - 1, q.Y - OY + DispH - 1);
+            if (p is { } q) Add(q.X - OX, q.Y - OY - 1, q.X - OX + DispW - 1, q.Y - OY + DispH);
         for (int y = 0; y < Height; y++)
             for (int x = 0; x < Width; x++)
                 if (Cell[y * Width + x] != Empty) Add(x, y, x, y);

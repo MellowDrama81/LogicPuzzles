@@ -370,10 +370,11 @@ static partial class SelfTest
             db.PlaceTerminal(false, 0, 10, 10);                         // input pin cell (10,10)
             int d = db.FreeDisplaySlot();
             Check(db.CanPlaceDisplay(d, 16, 9, 1, 1), "display: fits in free space");
-            db.PlaceDisplay(d, 16, 9);                                  // pins at (15, 10), (15, 12), ...
+            db.PlaceDisplay(d, 16, 9);                                  // box x 16..24, y 9..21; pins F A G B at y 8, E D C DP at y 22
             Check(!db.CanPlaceDisplay(db.FreeDisplaySlot(), 18, 12, 1, 1) && !db.Paintable(17, 15), "display: its box blocks cells and other displays");
-            Paint(db, (10, 10), (15, 10));                              // input -> segment A
-            Paint(db, (12, 10), (12, 14), (15, 14));                    // ...and C (pin 2)
+            Check(db.CanPlaceDisplay(db.FreeDisplaySlot(), 16 + TileBoard.DispW, 9, 1, 1), "display: a second one fits right beside it (multi-digit numbers)");
+            Paint(db, (10, 10), (13, 10), (13, 6), (19, 6), (19, 8));   // input -> segment A, from above
+            Paint(db, (12, 10), (12, 24), (21, 24), (21, 22));          // ...and C, from below
             db.Compile(dc);
             Check(db.DisplayDrivers[d][0] == Node.Input(0) && db.DisplayDrivers[d][2] == Node.Input(0) && db.DisplayDrivers[d][1].IsNone,
                 "display: wires reach pins A and C, B is unwired");
@@ -384,17 +385,19 @@ static partial class SelfTest
             db2.LoadGates(db.SerializeGates(), 1, 1);
             db2.Load(db.Serialize());
             db2.Compile(new Circuit(8, 8, 1, 1));
-            Check(db2.IsDisplayPlaced(0) && db2.DisplayOrigin(0) == (16, 9) && db2.DisplayDrivers[0][2] == Node.Input(0), "display: position saves and reloads");
+            Check(db2.IsDisplayPlaced(d) && db2.DisplayOrigin(d) == (16, 9) && db2.DisplayDrivers[d][2] == Node.Input(0), "display: position saves and reloads");
             db.RemoveDisplay(d);
             db.Compile(dc);
             Check(db.PlacedDisplays == 0 && db.Paintable(17, 15), "display: removing it frees its cells");
 
-            // a puzzle display: the level's 8 outputs, pins two apart down the right edge
+            // a puzzle display: the level's 8 outputs are a fixed display's pins, on the board above and below its box
             var lvd = Levels.All().First(l => l.Display);
             var pb = new TileBoard(lvd.Cols, lvd.Rows, lvd.Gap, lvd.Inputs.Length, lvd.Outputs.Length, lvd.Width, lvd.Height, displayOutputs: true);
-            var rows = Enumerable.Range(0, 8).Select(o => pb.PinCell(new PinRef(PinKind.LevelOut, o))).ToArray();
-            Check(pb.DisplayOutputs && rows.All(r => r.X == lvd.Width - 1) && rows.Zip(rows.Skip(1)).All(p => p.Second.Y - p.First.Y == 2),
-                "display puzzle: its outputs are a column of pins two apart on the right edge");
+            var (bx, by) = pb.PuzzleDisplay;
+            var pins = Enumerable.Range(0, 8).Select(o => pb.PinCell(new PinRef(PinKind.LevelOut, o))).ToArray();
+            Check(pb.DisplayOutputs && pins.All(q => pb.Paintable(q.X, q.Y) && (q.Y == by - 1 || q.Y == by + TileBoard.DispH)) &&
+                  pins.Select(q => (q.X, q.Y)).Distinct().Count() == 8 && !pb.Paintable(bx + 2, by + 2),
+                "display puzzle: its outputs are pins above and below a fixed display box on the board");
         }
 
         // copy and paste: a gate with fixed pins, wires and a crossing come out the same somewhere else

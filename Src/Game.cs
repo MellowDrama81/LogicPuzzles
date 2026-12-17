@@ -669,19 +669,9 @@ public sealed class Game
         }
         _ts = 2;
         float availH = _board.H - 20 - PaletteH;
-        if (_tiles.DisplayOutputs)
-        {
-            // the display sits right of the board, DispW cells wide: fit board + display, inputs' boxes on the left
-            float availD = _board.W - 2 * (TermW + 20);
-            _t = Math.Clamp(MathF.Min(availD / (_tiles.Width + TileBoard.DispW), availH / _tiles.Height), 8, 40);
-            _gx = _board.X + (_board.W - _t * (_tiles.Width + TileBoard.DispW)) / 2;
-        }
-        else
-        {
-            float availW = _board.W - 2 * (TermW + 20);
-            _t = Math.Clamp(MathF.Min(availW / _tiles.Width, availH / _tiles.Height), 8, 40);
-            _gx = _board.X + (_board.W - _t * _tiles.Width) / 2;
-        }
+        float availW = _board.W - 2 * (TermW + 20);
+        _t = Math.Clamp(MathF.Min(availW / _tiles.Width, availH / _tiles.Height), 8, 40);
+        _gx = _board.X + (_board.W - _t * _tiles.Width) / 2;
         _gy = _board.Y + PaletteH + (_board.H - PaletteH - _t * _tiles.Height) / 2;
         _pr = Math.Clamp(_t * 0.24f, 3f, 7f);
         _termH = MathF.Min(34, MinTerminalSpacing() * _t - 4);
@@ -745,11 +735,11 @@ public sealed class Game
         return new RectF(_gx + x * _t, _gy + y * _t, TileBoard.DispW * _t, TileBoard.DispH * _t);
     }
 
-    /// <summary>A puzzle's display: its box spans the output pins on the right edge, one cell above and below.</summary>
+    /// <summary>A puzzle's display: a fixed box on the board, with the outputs' pins above and below it.</summary>
     RectF PuzzleDisplayRect()
     {
-        var top = PinPos(new PinRef(PinKind.LevelOut, 0));
-        return new RectF(top.X, top.Y - 1.5f * _t, TileBoard.DispW * _t, TileBoard.DispH * _t);
+        var (x, y) = _tiles.PuzzleDisplay;
+        return new RectF(_gx + x * _t, _gy + y * _t, TileBoard.DispW * _t, TileBoard.DispH * _t);
     }
 
     int DisplayAt(Vector2 m)
@@ -779,7 +769,7 @@ public sealed class Game
         if (_tiles.FreeTerminals) return PinRef.None;
         for (int i = 0; i < _c.Inputs.Length; i++)
             if (InTerm(i).Contains(m)) return new PinRef(PinKind.LevelIn, i);
-        for (int o = 0; o < _c.OutputDrivers.Length; o++)
+        for (int o = 0; o < _c.OutputDrivers.Length && !_tiles.DisplayOutputs; o++)
             if (OutTerm(o).Contains(m)) return new PinRef(PinKind.LevelOut, o);
         return PinRef.None;
     }
@@ -1657,15 +1647,21 @@ public sealed class Game
     {
         _b.RoundRect(r.X, r.Y, r.W, r.H, 8, hover ? Theme.ButtonHi : Theme.Panel);
         _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 8, 2, edge ?? Theme.PanelEdge);
-        float cell = r.H / TileBoard.DispH;
-        float ls = Math.Clamp(cell * 0.55f / 7, 0.8f, 1.6f);
+        // pin names just inside the top and bottom edges, under / over their pins
+        float cell = r.W / TileBoard.DispW;
+        float ls = Math.Clamp(cell * 0.6f / 7, 0.8f, 1.6f);
         for (int k = 0; k < TileBoard.DispPins; k++)
         {
-            float py = r.Y + (1.5f + 2 * k) * cell;
-            _b.Text(TileBoard.SegmentNames[k], r.X + 0.35f * cell, py - 3.5f * ls, ls, segment(k) ? Theme.On : Theme.Dim);
+            var (top, col) = TileBoard.SegmentPin[k];
+            string name = TileBoard.SegmentNames[k];
+            float cx = r.X + (1.5f + 2 * col) * cell - Batch2D.TextWidth(name, ls) / 2;
+            float ty = top ? r.Y + 0.25f * cell : r.Bottom - 0.25f * cell - 7 * ls;
+            _b.Text(name, cx, ty, ls, segment(k) ? Theme.On : Theme.Dim);
         }
-        float dx = r.X + 2.2f * cell, dy = r.Y + 1.6f * cell;
-        float dh = r.H - 3.2f * cell, dw = MathF.Min(r.Right - dx - 1.6f * cell, dh * 0.55f);
+        // the digit between them, with room on its right for the decimal point
+        float dy = r.Y + 1.5f * cell, dh = r.H - 3f * cell;
+        float dw = MathF.Min(r.W - 3.4f * cell, dh * 0.55f);
+        float dx = r.X + (r.W - dw) / 2 - 0.4f * cell;
         DrawSegments(dx, dy, dw, dh, segment, want);
     }
 
@@ -1711,12 +1707,11 @@ public sealed class Game
         var r = PuzzleDisplayRect();
         DrawDisplay(r, k => _c.OutputValue(k), want, false, edge);
         if (want is not null)
-            _b.Text("WANT", r.X, r.Bottom + 4, 1.5f, edge!.Value);
-        if (want is not null)
         {
-            // the wanted digit, small, under the display
-            float h = 3.2f * _t, w = h * 0.55f;
-            DrawSegments(r.X + 6 * 1.5f * 5 + 8, r.Bottom + 4, w, h, k => want[k], null);
+            // the wanted digit, outside the board's right edge beside the display (wires use the cells around it)
+            float x = _gx + _tiles.Width * _t + 12, h = MathF.Min(r.H * 0.5f, 90), w = h * 0.55f;
+            _b.Text("WANT", x, r.Y, 1.5f, edge!.Value);
+            DrawSegments(x, r.Y + 16, w, h, k => want[k], null);
         }
     }
 
@@ -2137,10 +2132,10 @@ public sealed class Game
                 : $"Drop the {(_dragOut ? "output" : "input")} on the grid; its pin faces {(_dragOut ? "left" : "right")}. Esc cancels.";
         if (_dispDragging)
             return _dispNew
-                ? "Drop the display on the grid; its pins A..G and DP face left. Esc cancels."
+                ? "Drop the display on the grid: pins F A G B on top, E D C DP below. Displays can stand side by side. Esc cancels."
                 : "Moving a display. Wires under its box are cleared (amber outline). Drop on the palette to remove it. Esc cancels.";
         if (_paletteDisp.Contains(_mouse))
-            return "Drag an 8-segment display onto the grid: pins A (top), B, C, D, E, F, G (middle) and DP (decimal point). Right-click one to remove it.";
+            return "Drag an 8-segment display onto the grid. Pins F A G B on top, E D C DP below, so displays can stand side by side. Right-click one to remove it.";
         if (_paletteIn.Contains(_mouse) || _paletteOut.Contains(_mouse))
             return "Drag an input or output onto the grid. Right-click one to remove it.";
         if (_palette.Contains(_mouse))

@@ -196,9 +196,9 @@ public static class Levels
         new Level
         {
             Id = "digit", Name = "DIGIT DISPLAY",
-            Description = "B1 B0 form a 2-bit number from 0 to 3. Show it on the display.\n\nEach segment is an output: A on top, then clockwise B, C, D, E, F, and G across the middle. DP is the decimal point; keep it off.\n\nA gate with no wired inputs outputs W, so it can hold a segment on.",
+            Description = "B1 B0 form a 2-bit number from 0 to 3. Show it on the display.\n\nEach segment is an output: A on top, then clockwise B, C, D, E, F, and G across the middle. DP is the decimal point; keep it off. The upper segments' pins (F A G B) are above the display, the others (E D C DP) below.\n\nA gate with no wired inputs outputs W, so it can hold a segment on.",
             Inputs = ["B1", "B0"], Outputs = ["A", "B", "C", "D", "E", "F", "G", "DP"], Display = true,
-            Cols = 3, Rows = 2, Par = 5, Width = 34, Height = 23,
+            Cols = 3, Rows = 2, Par = 5, Width = 44, Height = 27,
             Tests = Truth(2, i => Segments(Num(i[0], i[1]))),
         },
         new Level
