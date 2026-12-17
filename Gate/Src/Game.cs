@@ -724,14 +724,24 @@ public sealed class Game
         {
             // wide enough for the icon (about 46px) and the label
             float W(string label) => 58 + Batch2D.TextWidth(label, 2);
-            _paletteIn = new RectF(_palette.Right + 10, _palette.Y, W("ADD INPUT"), _palette.H);
-            _paletteOut = new RectF(_paletteIn.Right + 10, _palette.Y, W("ADD OUTPUT"), _palette.H);
-            _paletteClock = new RectF(_paletteOut.Right + 10, _palette.Y, W("ADD CLOCK"), _palette.H);
-            _paletteDisp = new RectF(_paletteClock.Right + 10, _palette.Y, W("ADD DISPLAY"), _palette.H);
             // ROM and SCREEN: a small icon, the name and the size the next one will have
             float WB(string label) => 40 + MathF.Max(Batch2D.TextWidth(label, 2), Batch2D.TextWidth("64X64", 2));
-            _paletteRom = new RectF(_paletteDisp.Right + 10, _palette.Y, WB("ROM"), _palette.H);
-            _paletteScreen = new RectF(_paletteRom.Right + 10, _palette.Y, WB("SCREEN"), _palette.H);
+            // left to right after the gate palette, wrapping onto another row rather than running under the
+            // BLUEPRINTS (and CHIPS) buttons on the right
+            float x0 = _palette.Right + 10, limit = _bpButton.X - 10, x = x0, y = _palette.Y;
+            RectF Next(float w)
+            {
+                if (x > x0 && x + w > limit) { x = x0; y += _palette.H + 8; }
+                var r = new RectF(x, y, w, _palette.H);
+                x += w + 10;
+                return r;
+            }
+            _paletteIn = Next(W("ADD INPUT"));
+            _paletteOut = Next(W("ADD OUTPUT"));
+            _paletteClock = Next(W("ADD CLOCK"));
+            _paletteDisp = Next(W("ADD DISPLAY"));
+            _paletteRom = Next(WB("ROM"));
+            _paletteScreen = Next(WB("SCREEN"));
         }
         if (_tiles.Infinite)
         {
