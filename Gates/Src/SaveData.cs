@@ -27,6 +27,17 @@ public sealed class SavedBlueprint
     [JsonIgnore] public int ChipCount => Cells.Count(c => c.Kind == CellKind.Chip && c.Index == 0);
 }
 
+/// <summary>A sandbox board saved under a name: every cell, with chips by their definitions' Ids.</summary>
+public sealed class NamedSave
+{
+    public string Name { get; set; } = "";
+    public DateTime Saved { get; set; }
+    public List<SavedCell> Cells { get; set; } = new();
+
+    [JsonIgnore] public int GateCount => Cells.Count(c => c.Kind == CellKind.Gate);
+    [JsonIgnore] public int ChipCount => Cells.Count(c => c.Kind == CellKind.Chip && c.Index == 0);
+}
+
 public sealed class LevelSave
 {
     public List<SavedCell> Cells { get; set; } = new();
@@ -41,7 +52,8 @@ public sealed class SaveData
     public string Current { get; set; } = "";
     public List<SavedBlueprint> Blueprints { get; set; } = new();
     public List<string> Chips { get; set; } = new();          // the chips menu, as Ids into ChipDefs
-    public List<ChipDef> ChipDefs { get; set; } = new();      // every chip a board, blueprint or the menu uses
+    public List<ChipDef> ChipDefs { get; set; } = new();      // every chip a board, blueprint, save or the menu uses
+    public List<NamedSave> SandboxSaves { get; set; } = new();
 
     static string FilePath => Environment.GetEnvironmentVariable("GATES_SAVE_PATH") is { Length: > 0 } p
         ? p
@@ -57,7 +69,7 @@ public sealed class SaveData
     public string ToJson()
     {
         // keep only the chip definitions something still uses
-        var used = Levels.Values.SelectMany(l => l.Cells).Concat(Blueprints.SelectMany(b => b.Cells))
+        var used = Levels.Values.SelectMany(l => l.Cells).Concat(Blueprints.SelectMany(b => b.Cells)).Concat(SandboxSaves.SelectMany(s => s.Cells))
             .Select(c => c.Chip).OfType<string>().Concat(Chips).ToHashSet();
         ChipDefs.RemoveAll(d => !used.Contains(d.Id));
         return JsonSerializer.Serialize(this, Options);
@@ -153,6 +165,23 @@ public sealed class SaveData
     }
 
     // ------------------------------------------------------------------ boards
+
+    /// <summary>Saves a sandbox board under a name, replacing a save with the same name. Returns whether it replaced one.</summary>
+    public bool AddSandboxSave(string name, Board b, DateTime when)
+    {
+        var entry = new NamedSave { Name = name, Saved = when, Cells = b.Cells.Select(kv => Save(kv.Key, kv.Value)).ToList() };
+        int existing = SandboxSaves.FindIndex(s => s.Name == name);
+        if (existing >= 0) SandboxSaves[existing] = entry; else SandboxSaves.Add(entry);
+        return existing >= 0;
+    }
+
+    /// <summary>Replaces everything on a board with a named save's cells.</summary>
+    public void LoadSandboxSave(NamedSave s, Board b)
+    {
+        b.Cells.Clear();
+        foreach (var c in s.Cells)
+            if (Load(c) is { } cell) b.Cells[new Hex(c.Q, c.R)] = cell;
+    }
 
     /// <summary>Stores the board's cells. Locked terminals are stored only for their links: the rest comes from the level.</summary>
     public void Store(LevelSave s, Board b) => s.Cells = b.Cells.Select(kv => Save(kv.Key, kv.Value)).ToList();

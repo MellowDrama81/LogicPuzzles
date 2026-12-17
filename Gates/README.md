@@ -40,6 +40,8 @@ Fourteen puzzles from NOT to a full adder, a two-bit comparator, a decoder and a
 
 **SANDBOX** is an open board with no edges. Place inputs and outputs with the IN and OUT tools (5 and 6), and clocks with the CLOCK tool (7). A clock drives its wires by itself: off for half its period, then on, counting steps from the last reset. The number on it is its period in steps (2 to 128, 32 to start with). Click a clock to double its period, or Shift+click to halve it; a drag paints a wire out of it. While a clock is on the board, the simulation keeps running even when everything else has settled.
 
+The sandbox board saves itself as you go, like every board. To keep a version of it, open the saves menu (the SAVES button or O) and press SAVE BOARD: name it, and it's kept with everything on the board, clocks and chips included. Click a save to load it in place of the board you have; Ctrl+Z puts that board back. Saving under a name in use replaces that save, and DEL (then YES) deletes one.
+
 ## Blueprints
 
 Shift+drag a box over part of a circuit to select it: every cell whose middle is in the box (a Shift+click takes one hex). Ctrl+C copies it, Ctrl+X cuts it, Delete erases it and Ctrl+A selects everything. Ctrl+V picks up what was copied: it follows the mouse, R turns it 60° at a time (Shift+R the other way), and each click puts down a copy, until a right-click or Esc. A copy keeps only the links inside it; link it to the rest of the board by dragging wires as usual. It can go on empty hexes, and on wires and crossings, which it replaces (the outline turns amber); it can't go on gates, chips or terminals (red).
@@ -60,10 +62,10 @@ From this folder (requires the .NET 8 SDK and the Vulkan SDK for `glslc`, as for
 dotnet run
 ```
 
-- `dotnet run -- --selftest` runs a reference solution for every level against its tests (within par), and checks hex coordinates, links, crossings, rotation, clocks, blueprints (copy, paste, turning) and chips (packaging, turning, nesting, saving) on real boards.
+- `dotnet run -- --selftest` runs a reference solution for every level against its tests (within par), and checks hex coordinates, links, crossings, rotation, clocks, blueprints (copy, paste, turning) chips (packaging, turning, nesting, saving) and named sandbox saves (save, replace, load, delete) on real boards.
 - `dotnet run -- --validate` turns on the Vulkan validation layer.
 
-Progress, boards, blueprints and chips are saved to `%LOCALAPPDATA%\GatesGame\save.json`; set `GATES_SAVE_PATH` to use another file.
+Progress, boards, named sandbox saves, blueprints and chips are saved to `%LOCALAPPDATA%\GatesGame\save.json`; set `GATES_SAVE_PATH` to use another file.
 
 ## Controls
 
@@ -78,6 +80,7 @@ Progress, boards, blueprints and chips are saved to `%LOCALAPPDATA%\GatesGame\sa
 | Select | Shift+drag (Shift+click for one hex); Ctrl+A all; Esc clears |
 | Copy / cut / paste / delete | Ctrl+C / Ctrl+X / Ctrl+V / Delete; while pasting, R turns it, right-click or Esc stops |
 | Blueprints | Ctrl+S saves the selection; B or BLUEPRINTS lists them |
+| Sandbox saves | O or SAVES lists them: SAVE BOARD saves this board under a name, click one to load it |
 | Chips (sandbox) | Ctrl+P packages the selection; K or CHIPS lists them; R turns one while placing |
 | Simulation | Space pauses, `.` steps once while paused, `[` `]` change the speed |
 | Test / levels | T / L; PageUp and PageDown change level |

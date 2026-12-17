@@ -86,6 +86,7 @@ static class SelfTest
         failed += BoardTests();
         failed += BlueprintTests();
         failed += ChipTests();
+        failed += SandboxSaveTests();
         Console.WriteLine(failed == 0 ? "All self-tests passed." : $"{failed} self-test(s) failed.");
         return failed == 0 ? 0 : 1;
     }
@@ -554,6 +555,49 @@ static class SelfTest
         return failed;
     }
 
+
+    static int SandboxSaveTests()
+    {
+        int failed = 0;
+        var (half, _) = Blueprint.Package(HalfAdderBoard(), HalfAdderBoard().Cells.Keys, Name);
+        half!.Name = "HALF";
+
+        // a sandbox board with a chip, a clock, a gate, wires and terminals
+        var b = ChipBoard(half, 3, out _);
+        var clk = new Hex(-4, 4);
+        b.Cells[clk] = new Cell(CellKind.Clock, Index: 2);
+        b.Cells[clk.Neighbor(0)] = new Cell(CellKind.Wire);
+        b.Cells[clk.Neighbor(0).Neighbor(0)] = new Cell(CellKind.Gate, Rot: 4);
+        b.Cells[clk.Neighbor(1)] = new Cell(CellKind.Cross);
+        Link(b, clk, clk.Neighbor(0));
+        Link(b, clk.Neighbor(0), clk.Neighbor(0).Neighbor(0));
+        Link(b, clk, clk.Neighbor(1));
+
+        var save = new SaveData();
+        var when = new DateTime(2026, 12, 17, 10, 30, 0);
+        bool first = save.AddSandboxSave("ADDER", b, when);
+        bool again = save.AddSandboxSave("ADDER", b, when);
+        save.AddSandboxSave("EMPTY", new Board(0, 0, infinite: true), when);
+        // the chip is used only by the save: nothing else may keep its definition
+        var back = SaveData.FromJson(save.ToJson());
+        failed += Check("saving under a name in use replaces it", !first && again && back.SandboxSaves.Select(s => s.Name).SequenceEqual(["ADDER", "EMPTY"]));
+
+        var loaded = new Board(0, 0, infinite: true);
+        loaded.Cells[new Hex(9, 9)] = new Cell(CellKind.Gate);      // whatever was there goes
+        var entry = back.SandboxSaves[0];
+        back.LoadSandboxSave(entry, loaded);
+        bool same = loaded.Cells.Count == b.Cells.Count && b.Cells.All(kv =>
+            loaded.Get(kv.Key) is { } c && c.Kind == kv.Value.Kind && c.Rot == kv.Value.Rot && c.Index == kv.Value.Index
+            && c.Links == kv.Value.Links && c.Chip?.Id == kv.Value.Chip?.Id);
+        failed += Check("a named save keeps every cell, clocks and chips included",
+            same && entry.Saved == when && entry.ChipCount == 1 && back.ChipDefs.Count == 1 && Table(loaded, 2, 2, Half));
+        var parts = loaded.Cells.Values.Where(c => c.Kind == CellKind.Chip).Select(c => c.Chip).Distinct().Count();
+        failed += Check("a loaded chip's parts share one definition", parts == 1);
+
+        back.SandboxSaves.RemoveAt(0);
+        failed += Check("deleting the last save that uses a chip drops its definition", SaveData.FromJson(back.ToJson()).ChipDefs.Count == 0);
+        return failed;
+    }
 
     static bool Vector2Near(System.Numerics.Vector2 a, System.Numerics.Vector2 b) => (a - b).Length() < 1e-4f;
 }

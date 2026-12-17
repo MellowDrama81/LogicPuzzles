@@ -104,7 +104,10 @@ public sealed class Game
     string? _naming;                          // the name being typed for a new blueprint or chip
     Blueprint? _toSave;
     ChipDef? _toChip;
-    bool Overlay => _showLevels || _showBlueprints || _showChips || _naming is not null;
+    bool _namingSave;                         // the name prompt is for a sandbox save
+    bool _showSaves;                          // the sandbox's named-saves menu
+    NamedSave? _confirmDeleteSave;
+    bool Overlay => _showLevels || _showBlueprints || _showChips || _showSaves || _naming is not null;
 
     string _toast = "";
     double _toastT;
@@ -142,6 +145,7 @@ public sealed class Game
         _hasSel = _selecting = false;
         _pasting = null;
         _placingChip = null;
+        _showSaves = false;
         _undo.Clear();
         _redo.Clear();
         _results = null;
@@ -405,7 +409,7 @@ public sealed class Game
             foreach (var (r, a) in _buttons)
                 if (r.Contains(_mouse)) { a(); return; }
             if (_onMenu || _naming is not null) return;
-            if (_showLevels || _showBlueprints || _showChips) { _showLevels = _showBlueprints = _showChips = false; return; }
+            if (_showLevels || _showBlueprints || _showChips || _showSaves) { _showLevels = _showBlueprints = _showChips = _showSaves = false; return; }
             foreach (var (r, row) in _rowRects)
                 if (r.Contains(_mouse))
                 {
@@ -519,7 +523,7 @@ public sealed class Game
 
     void OnScroll(float dy)
     {
-        if (_showBlueprints || _showChips) { _listScroll = MathF.Max(0, _listScroll - dy * 40); return; }
+        if (_showBlueprints || _showChips || _showSaves) { _listScroll = MathF.Max(0, _listScroll - dy * 40); return; }
         if (!Area.Contains(_mouse) || Overlay || _onMenu) return;
         var before = ToBoard(_mouse);
         _zoom = Math.Clamp(_zoom * MathF.Pow(1.15f, dy), 8, 160);
@@ -538,18 +542,20 @@ public sealed class Game
             // the name prompt takes the keyboard; letters arrive through OnKeyChar
             if (key == Key.Backspace && _naming.Length > 0) _naming = _naming[..^1];
             else if (key is Key.Enter or Key.KeypadEnter) FinishNaming();
-            else if (key == Key.Escape) { _naming = null; _toSave = null; _toChip = null; }
+            else if (key == Key.Escape) CancelNaming();
             return;
         }
         if (_showBlueprints && key is not (Key.Escape or Key.B)) return;
         if (_showChips && key is not (Key.Escape or Key.K)) return;
+        if (_showSaves && key is not (Key.Escape or Key.O)) return;
         switch (key)
         {
             case Key.M: ToMenu(); break;
             case Key.Escape:
                 if (_showBlueprints && _confirmDeleteBp is not null) _confirmDeleteBp = null;
                 else if (_showChips && _confirmDeleteChip is not null) _confirmDeleteChip = null;
-                else if (_showLevels || _showBlueprints || _showChips) _showLevels = _showBlueprints = _showChips = false;
+                else if (_showSaves && _confirmDeleteSave is not null) _confirmDeleteSave = null;
+                else if (_showLevels || _showBlueprints || _showChips || _showSaves) _showLevels = _showBlueprints = _showChips = _showSaves = false;
                 else if (_pasting is not null) _pasting = null;
                 else if (_placingChip is not null) _placingChip = null;
                 else if (_hasSel) _hasSel = false;
@@ -566,6 +572,10 @@ public sealed class Game
             case Key.A when Ctrl: SelectAll(); break;
             case Key.Delete or Key.Backspace: DeleteSelection(); break;
             case Key.B when !Ctrl: OpenList(blueprints: !_showBlueprints, chips: false); break;
+            case Key.O when !Ctrl:
+                if (Level.Sandbox) OpenSaves(!_showSaves);
+                else Toast("Named saves are for the sandbox: puzzle boards save themselves", Theme.Dim2);
+                break;
             case Key.K when !Ctrl:
                 if (Level.Sandbox) OpenList(blueprints: false, chips: !_showChips);
                 else Toast("Chips are made and used in the sandbox", Theme.Dim2);
@@ -665,11 +675,12 @@ public sealed class Game
         DrawTopBar();
         DrawSidebar();
         DrawStatusBar();
-        if (_showLevels || _showBlueprints || _showChips || _naming is not null)
+        if (_showLevels || _showBlueprints || _showChips || _showSaves || _naming is not null)
         {
             _buttons.Clear();
             _rowRects.Clear();
             if (_showLevels) DrawLevelMenu();
+            else if (_showSaves) DrawSavesMenu();
             else if (_showBlueprints) DrawBlueprintMenu();
             else if (_showChips) DrawChipMenu();
             if (_naming is not null) DrawNamePrompt();
@@ -995,7 +1006,15 @@ public sealed class Game
                 Button(r, $"CHIPS {_save.Chips.Count}", () => OpenList(blueprints: false, chips: true), selected: _placingChip is not null, scale: Small);
                 _b.Text("K", r.X + 5, r.Y + 4, Small, Theme.Dim);
             }
-            y += 38 + 10;
+            y += 38;
+            if (Level.Sandbox)
+            {
+                r = new RectF(x, y, w, 32);
+                Button(r, $"SAVES {_save.SandboxSaves.Count}", () => OpenSaves(true), scale: Small);
+                _b.Text("O", r.X + 5, r.Y + 4, Small, Theme.Dim);
+                y += 38;
+            }
+            y += 10;
         }
 
         // the gate legend: a small gate and what each output means
@@ -1122,7 +1141,8 @@ public sealed class Game
 
     string HoverInfo()
     {
-        if (_naming is not null) return $"Type a name for the {(_toChip is not null ? "chip" : "blueprint")}. Enter saves, Esc cancels.";
+        if (_naming is not null) return $"Type a name for the {(_namingSave ? "save" : _toChip is not null ? "chip" : "blueprint")}. Enter saves, Esc cancels.";
+        if (_showSaves) return "Click a save to load it (Ctrl+Z puts back the board you had). SAVE BOARD saves this one; a name in use is replaced. Esc closes.";
         if (_showBlueprints) return "Click a blueprint to place it. Save new ones by Shift+dragging over part of a circuit and pressing Ctrl+S. Esc closes.";
         if (_showChips) return "Click a chip to place it. Make new ones by Shift+dragging over a circuit with its IN and OUT terminals and pressing Ctrl+P. Esc closes.";
         if (_pasting is not null)
@@ -1256,6 +1276,7 @@ public sealed class Game
     {
         if (CaptureSelection() is not { } bp) return;
         _toSave = bp;
+        _namingSave = false;
         _toChip = null;
         _naming = "";
     }
@@ -1268,13 +1289,32 @@ public sealed class Game
         var (def, error) = Blueprint.Package(_board, SelectedHexes(), TerminalName);
         if (def is null) { Toast(error!, Theme.Warn); return; }
         _toChip = def;
+        _namingSave = false;
         _toSave = null;
         _naming = "";
+    }
+
+    void CancelNaming()
+    {
+        _naming = null;
+        _toSave = null;
+        _toChip = null;
+        _namingSave = false;
     }
 
     void FinishNaming()
     {
         string name = (_naming ?? "").Trim();
+        if (_namingSave)
+        {
+            if (name.Length == 0) name = DefaultSaveName;
+            SaveBoard();
+            bool replaced = _save.AddSandboxSave(name, _board, DateTime.Now);
+            _save.Write();
+            Toast($"{(replaced ? "Replaced" : "Saved")} {name}. O opens your saves", Theme.Pass);
+            CancelNaming();
+            return;
+        }
         if (_toChip is { } def)
         {
             def.Name = name.Length > 0 ? name : $"CHIP {_save.Chips.Count + 1}";
@@ -1289,10 +1329,71 @@ public sealed class Game
             _save.Write();
             Toast($"{(replaced ? "Replaced" : "Saved")} blueprint {bp.Name} ({bp.Describe()}). B to place it", Theme.Pass);
         }
-        _naming = null;
-        _toSave = null;
-        _toChip = null;
+        CancelNaming();
         _hasSel = false;
+    }
+
+    // ------------------------------------------------------------------ named sandbox saves
+
+    string DefaultSaveName => $"SAVE {_save.SandboxSaves.Count + 1}";
+
+    void OpenSaves(bool open)
+    {
+        _showSaves = open && Level.Sandbox;
+        if (_showSaves) _showLevels = _showBlueprints = _showChips = false;
+        _listScroll = 0;
+        _confirmDeleteSave = null;
+    }
+
+    void BeginNamingSave()
+    {
+        CancelNaming();
+        _namingSave = true;
+        _naming = "";
+    }
+
+    void LoadNamedSave(NamedSave entry)
+    {
+        var snap = _board.Snapshot();
+        _save.LoadSandboxSave(entry, _board);
+        PushUndo(snap);
+        _inputs = [];
+        _hasSel = _selecting = false;
+        _pasting = null;
+        _placingChip = null;
+        _showSaves = false;
+        FitView();
+        Toast($"Loaded {entry.Name}. Ctrl+Z puts back the board you had", Theme.Pass);
+    }
+
+    void DrawSavesMenu()
+    {
+        var list = _save.SandboxSaves;
+        if (_confirmDeleteSave is not null && !list.Contains(_confirmDeleteSave)) _confirmDeleteSave = null;
+        int n = list.Count;
+        // newest first
+        DrawList("SANDBOX SAVES", "CLICK A SAVE TO LOAD IT. CTRL+Z UNDOES A LOAD. SAVING UNDER A NAME IN USE REPLACES IT.", "NOTHING SAVED YET.", n,
+            k =>
+            {
+                var e = list[n - 1 - k];
+                string chips = e.ChipCount > 0 ? $"{e.ChipCount} CHIP{(e.ChipCount == 1 ? "" : "S")}, " : "";
+                return (e.Name, $"{chips}{e.GateCount} GATE{(e.GateCount == 1 ? "" : "S")}  -  {e.Saved:yyyy-MM-dd HH:mm}",
+                    e.Cells.Select(c => (new Hex(c.Q, c.R), MiniColor(c.Kind))).ToList());
+            },
+            k => LoadNamedSave(list[n - 1 - k]),
+            k => ReferenceEquals(_confirmDeleteSave, list[n - 1 - k]),
+            k => _confirmDeleteSave = list[n - 1 - k],
+            k =>
+            {
+                var e = list[n - 1 - k];
+                Toast($"Deleted {e.Name}", Theme.Dim2);
+                list.Remove(e);
+                _confirmDeleteSave = null;
+                _save.Write();
+            },
+            () => _confirmDeleteSave = null,
+            () => _showSaves = false,
+            ("SAVE BOARD", BeginNamingSave));
     }
 
     void OpenList(bool blueprints, bool chips)
@@ -1442,7 +1543,8 @@ public sealed class Game
     /// and picture; confirming(k) says whether row k is waiting for YES or NO.
     /// </summary>
     void DrawList(string title, string help, string empty, int count, Func<int, (string Name, string Detail, List<(Hex, Color4)> Picture)> info,
-                  Action<int> pick, Func<int, bool> confirming, Action<int> askDelete, Action<int> delete, Action cancelDelete, Action close)
+                  Action<int> pick, Func<int, bool> confirming, Action<int> askDelete, Action<int> delete, Action cancelDelete, Action close,
+                  (string Label, Action Act)? extra = null)
     {
         _b.Rect(0, 0, _W, _H, new Color4(0, 0, 0, 0.65f));
         const float rh = 56, gap = 8;
@@ -1454,6 +1556,7 @@ public sealed class Game
         _b.Text(title, px + 24, py + 22, 3, Theme.Accent);
         _b.Text(help, px + 24, py + 56, Small, Theme.Dim2);
         Button(new RectF(px + pw - 24 - 44, py + 16, 44, 34), "X", close);
+        if (extra is { } ex) Button(new RectF(px + pw - 24 - 44 - 12 - 160, py + 16, 160, 34), ex.Label, ex.Act);
         if (count == 0)
         {
             _b.Text(empty, px + 24, py + 96, 2, Theme.Dim);
@@ -1550,13 +1653,13 @@ public sealed class Game
     void DrawNamePrompt()
     {
         _b.Rect(0, 0, _W, _H, new Color4(0, 0, 0, 0.55f));
-        bool chip = _toChip is not null;
+        bool chip = _toChip is not null, save = _namingSave;
         float pw = MathF.Min(620, _W - 40), ph = 190;
         float px = (_W - pw) / 2, py = (_H - ph) / 2;
         _b.RoundRect(px, py, pw, ph, 10, Theme.Panel);
         _b.RoundRectOutline(px, py, pw, ph, 10, 1, Theme.PanelEdge);
-        _b.Text(chip ? "NAME THE CHIP" : "NAME THE BLUEPRINT", px + 24, py + 22, 3, Theme.Accent);
-        string what = chip ? _toChip!.Describe() : _toSave?.Describe() ?? "";
+        _b.Text(save ? "NAME THE SAVE" : chip ? "NAME THE CHIP" : "NAME THE BLUEPRINT", px + 24, py + 22, 3, Theme.Accent);
+        string what = save ? $"{_board.GateCount} gates, {_board.ChipCount} chips" : chip ? _toChip!.Describe() : _toSave?.Describe() ?? "";
         _b.Text(what.ToUpperInvariant(), px + 24, py + 56, Small, Theme.Dim2);
         var box = new RectF(px + 24, py + 80, pw - 48, 40);
         _b.RoundRect(box.X, box.Y, box.W, box.H, 6, Theme.Bg);
@@ -1564,10 +1667,10 @@ public sealed class Game
         string text = _naming ?? "";
         string shown = text + ((int)(_time * 2) % 2 == 0 ? "_" : " ");
         _b.Text(shown, box.X + 12, box.Y + (box.H - 14) / 2, 2, Theme.Text);
-        string fallback = chip ? $"CHIP {_save.Chips.Count + 1}" : $"BLUEPRINT {_save.Blueprints.Count + 1}";
+        string fallback = save ? DefaultSaveName : chip ? $"CHIP {_save.Chips.Count + 1}" : $"BLUEPRINT {_save.Blueprints.Count + 1}";
         _b.Text($"ENTER SAVES, ESC CANCELS. LEFT EMPTY, IT'S {fallback}. A NAME IN USE IS REPLACED.", px + 24, py + 132, Small, Theme.Dim);
         Button(new RectF(px + pw - 24 - 100, py + ph - 44, 100, 30), "SAVE", FinishNaming, scale: Small);
-        Button(new RectF(px + pw - 24 - 100 - 10 - 100, py + ph - 44, 100, 30), "CANCEL", () => { _naming = null; _toSave = null; _toChip = null; }, scale: Small);
+        Button(new RectF(px + pw - 24 - 100 - 10 - 100, py + ph - 44, 100, 30), "CANCEL", CancelNaming, scale: Small);
     }
 
     void DrawLevelMenu()
@@ -1606,7 +1709,7 @@ public sealed class Game
     void ToMenu()
     {
         SaveBoard();
-        _showLevels = _showBlueprints = _showChips = false;
+        _showLevels = _showBlueprints = _showChips = _showSaves = false;
         _naming = null;
         _painting = _erasing = _panning = _selecting = false;
         _onMenu = true;
