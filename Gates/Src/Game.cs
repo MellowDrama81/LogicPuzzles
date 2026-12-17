@@ -41,7 +41,7 @@ enum Tool { Wire, Cross, Gate, Erase, In, Out }
 
 public sealed class Game
 {
-    const float TopH = 56, SideW = 380, BottomH = 30;
+    const float TopH = 56, SideW = 380, BottomH = 36;
     static readonly string[] ToolNames = ["WIRE", "CROSS", "GATE", "ERASE", "IN", "OUT"];
     static readonly float[] Speeds = [1, 2, 5, 10, 30, 60, 240, 1000];
 
@@ -840,7 +840,7 @@ public sealed class Game
             var t = (Tool)i;
             var r = new RectF(x + i % 3 * (bw + 6), y + i / 3 * 38, bw, 32);
             Button(r, ToolNames[i], () => _tool = t, selected: _tool == t);
-            _b.Text((i + 1).ToString(), r.X + 5, r.Y + 4, 1, Theme.Dim);
+            _b.Text((i + 1).ToString(), r.X + 5, r.Y + 4, Small, Theme.Dim);
         }
         y += (nTools + 2) / 3 * 38 + 10;
 
@@ -853,50 +853,64 @@ public sealed class Game
             DrawGate(default, gp, _rot, -1, 1);
             _zoom = savedZoom;
             float tx = x + gz * 2 + 14;
-            _b.Text($"THE GATE (R: rotate, now {_rot * 60})", tx, y, 1, Theme.Dim2);
+            _b.Text($"THE GATE (R: rotate, now {_rot * 60})", tx, y - 2, Small, Theme.Dim2);
             string[] lines = ["00 = not A and not B", "01 = not A and B", "10 = A and not B", "11 = A and B"];
-            for (int i = 0; i < 4; i++) _b.Text(lines[i], tx, y + 16 + i * 13, 1, Theme.Text);
-            y += gz * 2 + 10;
+            for (int i = 0; i < 4; i++) _b.Text(lines[i], tx, y + 18 + i * LineH, Small, Theme.Text);
+            y += gz * 2 + 24;
         }
 
         // the level
         var save = _save.For(Level.Id);
         string head = Level.Sandbox ? "SANDBOX" : Level.Name;
-        _b.Text(head, x, y, 2, save.Solved ? Theme.Pass : Theme.Text);
-        y += 22;
+        _b.Text(head, x, y, 2.5f, save.Solved ? Theme.Pass : Theme.Text);
+        y += 26;
         string stats = Level.Sandbox
             ? $"GATES: {_board.GateCount}"
             : $"GATES: {_board.GateCount}  PAR: {Level.Par}  BEST: {(save.Best > 0 ? save.Best.ToString() : "-")}";
-        _b.Text(stats, x, y, 1, Theme.Dim2);
-        y += 18;
-        foreach (var line in Batch2D.Wrap(Level.Description, w, 1))
+        _b.Text(stats, x, y, Small, Theme.Dim2);
+        y += LineH + 8;
+        foreach (var line in Batch2D.Wrap(Level.Description, w, Small))
         {
-            _b.Text(line, x, y, 1, Theme.Text);
-            y += 12;
+            _b.Text(line, x, y, Small, Theme.Text);
+            y += LineH;
         }
-        y += 8;
+        y += 10;
 
         if (Level.Sandbox) { DrawSandboxIo(x, y, w); return; }
 
-        // the truth table
+        // the truth table: names small, values big, a column as wide as its name
         var lv = Level;
-        float colW = 34;
-        float rowH = 18;
+        const float rowH = 26, vs = 2;
         int nIn = lv.Inputs.Length, nOut = lv.Outputs.Length;
+        var colX = new float[nIn + nOut];
+        var colW = new float[nIn + nOut];
+        float cx0 = x + 6;
+        for (int k = 0; k < nIn + nOut; k++)
+        {
+            if (k == nIn) cx0 += 12;   // a gap between inputs and outputs
+            string name = Fit(k < nIn ? lv.Inputs[k] : lv.Outputs[k - nIn]);
+            colW[k] = MathF.Max(Batch2D.TextWidth(name, Small), Batch2D.TextWidth("0", vs));
+            colX[k] = cx0;
+            cx0 += colW[k] + 14;
+        }
         float bottom = _H - BottomH - 10;
-        _b.Text(lv.Sequential ? "TESTS (in order, state kept)" : "TESTS (click a row to try it)", x, y, 1, Theme.Dim2);
-        y += 14;
-        for (int i = 0; i < nIn; i++) _b.Text(Fit(lv.Inputs[i]), x + 6 + i * colW, y, 1, Theme.Accent);
-        for (int o = 0; o < nOut; o++) _b.Text(Fit(lv.Outputs[o]), x + 16 + (nIn + o) * colW, y, 1, Theme.Warn);
-        y += 14;
+        _b.Text(lv.Sequential ? "TESTS (in order, state kept)" : "TESTS (click a row to try it)", x, y, Small, Theme.Dim2);
+        y += LineH + 4;
+        for (int k = 0; k < nIn + nOut; k++)
+            _b.Text(Fit(k < nIn ? lv.Inputs[k] : lv.Outputs[k - nIn]), colX[k], y, Small, k < nIn ? Theme.Accent : Theme.Warn);
+        y += LineH + 2;
         for (int r = 0; r < lv.Tests.Count && y + rowH <= bottom; r++)
         {
             var row = new RectF(x, y, w, rowH - 2);
             bool hover = row.Contains(_mouse);
             if (r == _selRow || hover) _b.Rect(row.X, row.Y, row.W, row.H, r == _selRow ? Theme.RowHi : Theme.RowHover);
             var t = lv.Tests[r];
-            for (int i = 0; i < nIn; i++) _b.Text(t.In[i] ? "1" : "0", x + 6 + i * colW, y + 4, 1, Theme.Text);
-            for (int o = 0; o < nOut; o++) _b.Text(t.Out[o] ? "1" : "0", x + 16 + (nIn + o) * colW, y + 4, 1, Theme.Text);
+            float ty = y + (rowH - 2 - 7 * vs) / 2;
+            for (int k = 0; k < nIn + nOut; k++)
+            {
+                bool v = k < nIn ? t.In[k] : t.Out[k - nIn];
+                _b.Text(v ? "1" : "0", colX[k] + (colW[k] - Batch2D.TextWidth("0", vs)) / 2, ty, vs, v ? Theme.Text : Theme.Dim2);
+            }
             if (_results is not null)
             {
                 var res = _results[r];
@@ -906,34 +920,38 @@ public sealed class Game
                     RowResult.Unstable => ("UNSTABLE", Theme.Warn),
                     _ => ("FAIL", Theme.Fail),
                 };
-                _b.Text(label, x + w - Batch2D.TextWidth(label, 1) - 6, y + 4, 1, col);
+                _b.Text(label, x + w - Batch2D.TextWidth(label, Small) - 6, y + (rowH - 2 - 7 * Small) / 2, Small, col);
             }
             _rowRects.Add((row, r));
             y += rowH;
         }
     }
 
+    /// <summary>The sidebar's and status bar's text size (the font's 5x7 dots at 1.5x) and its line height.</summary>
+    const float Small = 1.5f, LineH = 16;
+
     static string Fit(string s) => s.Length > 5 ? s[..5] : s;
 
     void DrawSandboxIo(float x, float y, float w)
     {
-        _b.Text("INPUTS (click to toggle)", x, y, 1, Theme.Dim2);
-        y += 16;
+        // five buttons to a row, 64 x 32
+        _b.Text("INPUTS (click to toggle)", x, y, Small, Theme.Dim2);
+        y += LineH + 4;
         for (int i = 0; i < _inputs.Length; i++)
         {
             int k = i;
-            var r = new RectF(x + i % 6 * 54, y + i / 6 * 30, 50, 26);
-            Button(r, $"I{i}:{(_inputs[i] ? 1 : 0)}", () => _inputs[k] = !_inputs[k], selected: _inputs[i], scale: 1);
+            var r = new RectF(x + i % 5 * 69, y + i / 5 * 37, 64, 32);
+            Button(r, $"I{i}:{(_inputs[i] ? 1 : 0)}", () => _inputs[k] = !_inputs[k], selected: _inputs[i], scale: Small);
         }
-        y += (_inputs.Length + 5) / 6 * 30 + 10;
-        _b.Text("OUTPUTS", x, y, 1, Theme.Dim2);
-        y += 16;
+        y += (_inputs.Length + 4) / 5 * 37 + 10;
+        _b.Text("OUTPUTS", x, y, Small, Theme.Dim2);
+        y += LineH + 4;
         for (int o = 0; o < _outputCount; o++)
         {
             bool on = _comp.Netlist.OutputNets[o] >= 0 && _sim.NetVal[_comp.Netlist.OutputNets[o]];
-            float bx = x + o % 6 * 54, by = y + o / 6 * 30;
-            _b.RoundRect(bx, by, 50, 26, 5, on ? Theme.On : Theme.Button);
-            _b.TextCentered($"O{o}:{(on ? 1 : 0)}", bx + 25, by + 13, 1, on ? Theme.Bg : Theme.Text);
+            float bx = x + o % 5 * 69, by = y + o / 5 * 37;
+            _b.RoundRect(bx, by, 64, 32, 5, on ? Theme.On : Theme.Button);
+            _b.TextCentered($"O{o}:{(on ? 1 : 0)}", bx + 32, by + 16, Small, on ? Theme.Bg : Theme.Text);
         }
     }
 
@@ -942,14 +960,15 @@ public sealed class Game
         float y = _H - BottomH;
         _b.Rect(0, y, _W, BottomH, Theme.Panel);
         _b.Rect(0, y, _W, 1, Theme.PanelEdge);
-        string speed = $"{(_paused ? "PAUSED" : "RUNNING")}  {Speeds[_speedIdx]} STEPS/S  ([ ] speed, space pause, . step)";
-        _b.Text(speed, _W - Batch2D.TextWidth(speed, 1) - 14, y + 11, 1, Theme.Dim);
-        _b.Text(HoverInfo(), 14, y + 11, 1, Theme.Dim2);
+        float ty = y + (BottomH - 7 * Small) / 2;
+        string speed = $"{(_paused ? "PAUSED" : "RUNNING")}  {Speeds[_speedIdx]} STEPS/S";
+        _b.Text(speed, _W - Batch2D.TextWidth(speed, Small) - 14, ty, Small, Theme.Dim);
+        _b.Text(HoverInfo(), 14, ty, Small, Theme.Dim2);
     }
 
     string HoverInfo()
     {
-        if (!OverBoard(out var h)) return "Left drag: paint a linked wire  Right drag: erase  Middle drag / arrows: pan  Wheel: zoom  Home: fit  L: levels  T: test  M: menu";
+        if (!OverBoard(out var h)) return "Drag: wire  Right drag: erase  Middle drag: pan  Wheel: zoom  Space: pause  [ ]: speed  T: test  L: levels  M: menu";
         var c = _board.Get(h);
         if (c is null) return _board.InBounds(h) ? "Empty" : "Off the board";
         switch (c.Kind)
@@ -990,7 +1009,7 @@ public sealed class Game
             _b.RoundRect(r.X, r.Y, r.W, r.H, 5, i == _li ? Theme.ButtonSel : hover ? Theme.ButtonHi : Theme.Button);
             _b.Text($"{i + 1}. {lv.Name}", r.X + 14, r.Y + 13, 2, s.Solved ? Theme.Pass : Theme.Text);
             string right = s.Solved ? $"BEST {s.Best} / PAR {lv.Par}" : $"PAR {lv.Par}";
-            _b.Text(right, r.X + r.W - Batch2D.TextWidth(right, 1) - 14, r.Y + 17, 1, Theme.Dim2);
+            _b.Text(right, r.X + r.W - Batch2D.TextWidth(right, Small) - 14, r.Y + (r.H - 7 * Small) / 2, Small, Theme.Dim2);
             _buttons.Add((r, () => SwitchTo(k)));
             y += rowH + 6;
         }
