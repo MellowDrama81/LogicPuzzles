@@ -138,7 +138,10 @@ public sealed class Game
     RectF _bpButton;
     float _bpScroll;
 
-    bool Overlay => _showLevels || _showBlueprints || _naming is not null;    string _toast = "";
+    bool _showSaves;                          // the sandbox's named-saves menu
+    bool _namingSave;                         // the name prompt is for a sandbox save, not a blueprint
+    float _savesScroll;
+    bool Overlay => _showLevels || _showBlueprints || _showSaves || _naming is not null;    string _toast = "";
     double _toastT;
     Color4 _toastColor = Theme.Text;
 
@@ -192,7 +195,7 @@ public sealed class Game
         StoreCircuit();
         _save.Write();
         _onMenu = true;
-        _showLevels = _showBlueprints = false;
+        _showLevels = _showBlueprints = _showSaves = false;
         _naming = null;
         _pasting = null;
         _hasSel = false;
@@ -205,7 +208,7 @@ public sealed class Game
         _inSandbox = sandbox;
         _li = Math.Clamp(index, 0, LastUnlocked);
         _onMenu = false;
-        _showLevels = _showBlueprints = false;
+        _showLevels = _showBlueprints = _showSaves = false;
         var lv = Level;
         _c = new Circuit(lv.Cols, lv.Rows, lv.Inputs.Length, lv.Outputs.Length);
         _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height, lv.Infinite, lv.FreeTerminals);
@@ -642,7 +645,7 @@ public sealed class Game
             foreach (var (r, action) in _buttons)
                 if (r.Contains(_mouse)) { action(); return; }
             if (_onMenu || _naming is not null) return;
-            if (_showLevels || _showBlueprints) { _showLevels = _showBlueprints = false; return; }
+            if (_showLevels || _showBlueprints || _showSaves) { _showLevels = _showBlueprints = _showSaves = false; return; }
 
             if (_side.Contains(_mouse))
             {
@@ -690,7 +693,7 @@ public sealed class Game
             if (_painting) { CancelPaint(); return; }
             if (_gateDragging || _termDragging) { _gateDragging = _termDragging = _leftDown = false; return; }
             if (_naming is not null) return;
-            if (_showLevels || _showBlueprints) { _showLevels = _showBlueprints = false; return; }
+            if (_showLevels || _showBlueprints || _showSaves) { _showLevels = _showBlueprints = _showSaves = false; return; }
             if (_pasting is not null) { _pasting = null; return; }
             if (_leftDown) return;
             RightPress(_mouse);
@@ -1096,6 +1099,7 @@ public sealed class Game
     {
         if (_onMenu) return;
         if (_showBlueprints) { _bpScroll = MathF.Max(0, _bpScroll - dy * 40); return; }
+        if (_showSaves) { _savesScroll = MathF.Max(0, _savesScroll - dy * 40); return; }
         if (_side.Contains(_mouse)) _scroll -= dy * 3;
         else if (_tiles.Infinite && _board.Contains(_mouse) && !Overlay) ZoomAt(_mouse, MathF.Pow(1.15f, dy));
     }
@@ -1124,10 +1128,11 @@ public sealed class Game
             // the name prompt takes the keyboard; letters arrive through OnKeyChar
             if (key == Key.Backspace && _naming.Length > 0) _naming = _naming[..^1];
             else if (key is Key.Enter or Key.KeypadEnter) FinishSaving();
-            else if (key == Key.Escape) { _naming = null; _toSave = null; }
+            else if (key == Key.Escape) { _naming = null; _toSave = null; _namingSave = false; }
             return;
         }
         if (_showBlueprints && key is not (Key.Escape or Key.B)) return;
+        if (_showSaves && key is not (Key.Escape or Key.O)) return;
         switch (key)
         {
             case Key.Z when ctrl: Undo(); break;
@@ -1137,7 +1142,9 @@ public sealed class Game
                 if (_clipboard is null) Toast("Nothing copied yet: Shift+drag to select, then Ctrl+C", Theme.Dim2);
                 else BeginPaste(_clipboard);
                 break;
+            case Key.S when ctrl && ShiftDown() && _inSandbox: BeginNamingSave(); break;
             case Key.S when ctrl: SaveSelectionAsBlueprint(); break;
+            case Key.O when _inSandbox: _showSaves = !_showSaves; _savesScroll = 0; break;
             case Key.A when ctrl: SelectAll(); break;
             case Key.Delete:
             case Key.Backspace: DeleteSelection(); break;
@@ -1151,6 +1158,7 @@ public sealed class Game
             case Key.Escape:
                 if (_painting) CancelPaint(); else if (_gateDragging || _termDragging) _gateDragging = _termDragging = _leftDown = false;
                 else if (_showBlueprints) _showBlueprints = false;
+                else if (_showSaves) _showSaves = false;
                 else if (_pasting is not null) _pasting = null;
                 else if (_hasSel) _hasSel = _selecting = false;
                 else if (_showLevels || !_inSandbox) _showLevels = !_showLevels;
@@ -1206,6 +1214,12 @@ public sealed class Game
             _buttons.Clear();
             _rowRects.Clear();
             DrawBlueprintMenu();
+        }
+        if (_showSaves)
+        {
+            _buttons.Clear();
+            _rowRects.Clear();
+            DrawSavesMenu();
         }
         if (_naming is not null)
         {
@@ -1510,6 +1524,7 @@ public sealed class Game
             items.Add(("<", () => LoadLevel(_li - 1), _li > 0));
             items.Add((">", () => LoadLevel(_li + 1), _li < _levels.Count - 1 && IsUnlocked(_li + 1)));
         }
+        else items.Add(("SAVES", () => { _showSaves = true; _savesScroll = 0; }, true));
         items.AddRange(new List<(string Label, Action Action, bool Enabled)>
         {
             ("UNDO", Undo, _undo.Count > 0),
@@ -1700,7 +1715,8 @@ public sealed class Game
         if (_painting) return "Painting. Straight across a wire makes a crossing; turning or stopping on it joins it. Esc cancels.";
         if (_rightDown) return "Erasing cells.";
         if (_showBlueprints) return "Click a blueprint to place it. Save new ones by selecting part of a circuit and pressing Ctrl+S. Esc closes.";
-        if (_naming is not null) return "Type a name for the blueprint. Enter saves, Esc cancels.";
+        if (_naming is not null) return $"Type a name for the {(_namingSave ? "save" : "blueprint")}. Enter saves, Esc cancels.";
+        if (_showSaves) return "Click a save to load it; Ctrl+Z after loading brings back the board you had. Esc closes.";
         if (_pasting is not null)
             return "Click to place" + (_pasting.Name.Length > 0 ? " " + _pasting.Name : "") +
                    " (again for more copies). Right-click or Esc stops. Amber: it will touch or clear existing wires.";
@@ -1767,7 +1783,7 @@ public sealed class Game
             return "Empty cell. Click or drag to make cells conductive.";
         }
         return _tiles.Infinite
-            ? "Drag to paint, right-drag to erase. Shift+drag selects, B blueprints. Middle-drag or arrows pan, wheel zooms. Esc menu."
+            ? "Drag to paint, right-drag to erase. Shift+drag selects, B blueprints. O saves. Middle-drag or arrows pan, wheel zooms. Esc menu."
             : "Drag to paint, right-drag to erase. Shift+drag selects (copy, paste, blueprints), B blueprints. T test, Ctrl+Z undo.";
     }
 
@@ -1942,8 +1958,94 @@ public sealed class Game
         _naming = "";
     }
 
+    // ================================================================== named sandbox saves
+
+    string DefaultSaveName => $"SAVE {_save.SandboxSaves.Count + 1}";
+
+    void BeginNamingSave()
+    {
+        _namingSave = true;
+        _toSave = null;
+        _naming = "";
+    }
+
+    void FinishSavingCircuit()
+    {
+        string name = (_naming ?? "").Trim();
+        if (name.Length == 0) name = DefaultSaveName;
+        var entry = new NamedCircuit { Name = name, Saved = DateTime.Now, Circuit = Snapshot() };
+        int existing = _save.SandboxSaves.FindIndex(s => s.Name == name);
+        if (existing >= 0) _save.SandboxSaves[existing] = entry; else _save.SandboxSaves.Add(entry);
+        StoreCircuit();
+        _save.Write();
+        _naming = null;
+        _namingSave = false;
+        Toast($"{(existing >= 0 ? "Replaced" : "Saved")} {name}. O opens your saves", Theme.Pass);
+    }
+
+    void LoadNamedSave(NamedCircuit entry)
+    {
+        PushUndo();
+        Restore(entry.Circuit);
+        Changed();
+        _c.ResetState();
+        _steps = 0;
+        _hasSel = _selecting = false;
+        _pasting = null;
+        RecenterCamera();
+        _showSaves = false;
+        Toast($"Loaded {entry.Name}. Ctrl+Z puts back the board you had", Theme.Pass);
+    }
+
+    void DrawSavesMenu()
+    {
+        _b.Rect(0, 0, _W, _H, new Color4(0, 0, 0, 0.65f));
+        var list = _save.SandboxSaves;
+        const float rh = 56, gap = 8;
+        float pw = MathF.Min(760, _W - 40);
+        float ph = MathF.Min(Math.Max(1, list.Count) * (rh + gap) - gap + 150, _H - 20);
+        float px = (_W - pw) / 2, py = MathF.Max(10, (_H - ph) / 2);
+
+        _b.RoundRect(px, py, pw, ph, 12, Theme.Panel);
+        _b.RoundRectOutline(px, py, pw, ph, 12, 2, Theme.PanelEdge);
+        _b.Text("SANDBOX SAVES", px + 24, py + 22, 3, Theme.Text);
+        _b.Text("CLICK A SAVE TO LOAD IT. CTRL+Z UNDOES A LOAD.", px + 24, py + 56, 1.5f, Theme.Dim2);
+        Button(new RectF(px + pw - 24 - 44, py + 16, 44, 34), "X", () => _showSaves = false);
+        Button(new RectF(px + pw - 24 - 44 - 12 - 160, py + 16, 160, 34), "SAVE BOARD", BeginNamingSave, primary: true);
+
+        if (list.Count == 0)
+        {
+            _b.Text("NOTHING SAVED YET.", px + 24, py + 96, 2, Theme.Dim);
+            return;
+        }
+        float top = py + 84, bottom = py + ph - 16;
+        float maxScroll = MathF.Max(0, list.Count * (rh + gap) - gap - (bottom - top));
+        _savesScroll = MathF.Min(_savesScroll, maxScroll);
+        // newest first
+        for (int k = 0; k < list.Count; k++)
+        {
+            int index = list.Count - 1 - k;
+            var entry = list[index];
+            var r = new RectF(px + 24, top + k * (rh + gap) - _savesScroll, pw - 48, rh);
+            if (r.Y < top - 1 || r.Bottom > bottom + 1) continue;   // whole rows only
+            bool hover = r.Contains(_mouse);
+            _b.RoundRect(r.X, r.Y, r.W, r.H, 8, hover ? Theme.ButtonHi : Theme.Button);
+            _b.Text(entry.Name, r.X + 14, r.Y + 12, 2, Theme.Text);
+            int gates = entry.GateCount;
+            _b.Text($"{gates} GATE{(gates == 1 ? "" : "S")}  -  {entry.Saved:yyyy-MM-dd HH:mm}", r.X + 14, r.Y + 34, 1.5f, Theme.Dim2);
+            Button(new RectF(r.Right - 56, r.Y + (rh - 26) / 2, 46, 26), "DEL", () =>
+            {
+                Toast($"Deleted {list[index].Name}", Theme.Dim2);
+                list.RemoveAt(index);
+                _save.Write();
+            }, scale: 1.5f);
+            _buttons.Add((r, () => LoadNamedSave(list[index])));
+        }
+    }
+
     void FinishSaving()
     {
+        if (_namingSave) { FinishSavingCircuit(); return; }
         if (_toSave is not { } bp) { _naming = null; return; }
         string name = (_naming ?? "").Trim();
         if (name.Length == 0) name = $"BLUEPRINT {_save.Blueprints.Count + 1}";
@@ -2083,13 +2185,19 @@ public sealed class Game
         float pw = 520, ph = 170, px = (_W - pw) / 2, py = (_H - ph) / 2;
         _b.RoundRect(px, py, pw, ph, 12, Theme.Panel);
         _b.RoundRectOutline(px, py, pw, ph, 12, 2, Theme.PanelEdge);
-        _b.Text("SAVE AS BLUEPRINT", px + 24, py + 20, 3, Theme.Text);
-        if (_toSave is { } bp) _b.Text(Describe(bp).ToUpperInvariant(), px + 24, py + 52, 1.5f, Theme.Dim2);
+        string typed = (_naming ?? "").Trim();
+        _b.Text(_namingSave ? "SAVE SANDBOX BOARD" : "SAVE AS BLUEPRINT", px + 24, py + 20, 3, Theme.Text);
+        if (_namingSave)
+        {
+            bool replaces = _save.SandboxSaves.Any(s => s.Name == (typed.Length == 0 ? DefaultSaveName : typed));
+            _b.Text(replaces ? "REPLACES THE SAVE WITH THIS NAME" : $"{_tiles.PlacedCount} GATES", px + 24, py + 52, 1.5f, replaces ? Theme.Warn : Theme.Dim2);
+        }
+        else if (_toSave is { } bp) _b.Text(Describe(bp).ToUpperInvariant(), px + 24, py + 52, 1.5f, Theme.Dim2);
         var field = new RectF(px + 24, py + 76, pw - 48, 40);
         _b.RoundRect(field.X, field.Y, field.W, field.H, 6, Theme.Bg);
         _b.RoundRectOutline(field.X, field.Y, field.W, field.H, 6, 2, Theme.Accent);
         string text = _naming ?? "";
-        _b.Text(text.Length == 0 ? $"BLUEPRINT {_save.Blueprints.Count + 1}" : text, field.X + 12, field.Y + 13, 2,
+        _b.Text(text.Length == 0 ? (_namingSave ? DefaultSaveName : $"BLUEPRINT {_save.Blueprints.Count + 1}") : text, field.X + 12, field.Y + 13, 2,
             text.Length == 0 ? Theme.Dim : Theme.Text);
         if (Environment.TickCount64 / 500 % 2 == 0)
             _b.Rect(field.X + 12 + Batch2D.TextWidth(text, 2) + (text.Length == 0 ? 0 : 2), field.Y + 10, 2, 20, Theme.Accent);

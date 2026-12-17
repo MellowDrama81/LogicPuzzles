@@ -126,7 +126,8 @@ public sealed class SaveData
     public string? LastLevel { get; set; }
     /// <summary>Saved blueprints, shared by every level.</summary>
     public List<Blueprint> Blueprints { get; set; } = new();
-
+    /// <summary>Sandbox boards the player saved under a name, newest last.</summary>
+    public List<NamedCircuit> SandboxSaves { get; set; } = new();
     static readonly JsonSerializerOptions Options = new() { WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     /// <summary>%LOCALAPPDATA%\GateGame\save.json, or the path in GATE_SAVE_PATH if set.</summary>
@@ -159,6 +160,26 @@ public sealed class SaveData
         catch (Exception e)
         {
             Console.WriteLine($"Could not write save file: {e.Message}");
+        }
+    }
+}
+
+/// <summary>A whole sandbox board saved under a name.</summary>
+public sealed class NamedCircuit
+{
+    public string Name { get; set; } = "";
+    public DateTime Saved { get; set; }
+    public CircuitDto Circuit { get; set; } = new();
+
+    [JsonIgnore] public int GateCount
+    {
+        get
+        {
+            var pos = Circuit.GatePos;
+            if (pos is null) return 0;
+            int n = 0;
+            for (int i = 0; i + 1 < pos.Count; i += 2) if (pos[i] >= 0) n++;
+            return n;
         }
     }
 }
