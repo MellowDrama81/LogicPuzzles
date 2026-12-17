@@ -451,12 +451,21 @@ static partial class SelfTest
     static Circuit Build(Level level, string[] spec)
     {
         var c = new Circuit(level.Cols, level.Rows, level.Inputs.Length, level.Outputs.Length);
+        // "g0|i2" is a wire fed by several sources (wired-OR)
+        var orNets = new List<string>();
+        Node Parse(string s)
+        {
+            if (!s.Contains('|')) return ParseNode(s);
+            int k = orNets.IndexOf(s);
+            if (k < 0) { k = orNets.Count; orNets.Add(s); }
+            return Node.Or(k);
+        }
         foreach (var line in spec)
         {
             if (line.StartsWith('o'))
             {
                 var parts = line.Split('=');
-                c.OutputDrivers[int.Parse(parts[0][1..])] = ParseNode(parts[1]);
+                c.OutputDrivers[int.Parse(parts[0][1..])] = Parse(parts[1]);
                 continue;
             }
             var head = line.Split(':');
@@ -466,9 +475,10 @@ static partial class SelfTest
                 var kv = token.Split('=');
                 int pin = "ABWXYZ".IndexOf(kv[0][0]);
                 if (kv[1] is "0" or "1") gate.Fixed[pin] = kv[1] == "1";
-                else gate.Drivers[pin] = ParseNode(kv[1]);
+                else gate.Drivers[pin] = Parse(kv[1]);
             }
         }
+        c.SetOrNets(orNets.Select(n => n.Split('|').Select(ParseNode).ToArray()));
         return c;
     }
 

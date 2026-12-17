@@ -3,7 +3,7 @@ using Gate.Sim;
 
 /// <summary>
 /// Dev aid (--pars): searches for solutions with fewer gates than par, with and without "wired-OR" (several drivers
-/// on one wire combine as OR, instead of being a short). Combinational puzzles are searched exhaustively over
+/// on one wire combine as OR; each source is on one wire, so it is in at most one OR). Combinational puzzles are searched exhaustively over
 /// loop-free circuits by truth table; sequential ones by brute-force simulation where the space is small enough.
 /// </summary>
 static partial class SelfTest
@@ -15,7 +15,7 @@ static partial class SelfTest
             Console.WriteLine(wired ? "\n=== WIRED-OR (several drivers on a wire = OR) ===" : "=== CURRENT RULES (one driver per wire) ===");
             foreach (var level in Levels.All())
             {
-                if (only is not null && level.Id != only) continue;
+                if (only is not null && only != "all" && level.Id != only) continue;
                 var sw = Stopwatch.StartNew();
                 string verdict = level.Sequential
                     ? SequentialCheck(level, wired, seconds)
@@ -50,11 +50,11 @@ static partial class SelfTest
             var found = solver.Solve(k);
             if (solver.TimedOut) return $"no solution with fewer than {k} gates; gave up at {k} (time limit)";
             if (found is not null)
-                return $"BEATS PAR with {k} gate{(k == 1 ? "" : "s")}:  " + found + (wired ? "" : "  " + CheckInGame(level, found));
+                return $"BEATS PAR with {k} gate{(k == 1 ? "" : "s")}:  " + found + "  " + CheckInGame(level, found);
         }
         // sanity check on the solver: it should find a solution at par
         var atPar = solver.Solve(level.Par);
-        string check = atPar is not null ? "finds one at par: " + atPar : solver.TimedOut ? "par search timed out" : "SOLVER FOUND NONE AT PAR?!";
+        string check = atPar is not null ? "finds one at par: " + atPar + "  " + CheckInGame(level, atPar) : solver.TimedOut ? "par search timed out" : "SOLVER FOUND NONE AT PAR?!";
         return $"par holds (no solution with {level.Par - 1} or fewer gates); {check}";
     }
 
@@ -69,6 +69,13 @@ static partial class SelfTest
             var pins = part[(eq + 2)..^1].Split(' ').Where(p => !p.EndsWith("=-") && !p.EndsWith("=0"));
             spec.Add(part[1..eq] + ": " + string.Join(" ", pins));
         }
+        // buildable on the board: every source is on one wire, so two different wires never share a source
+        var wires = found.Split("  ").SelectMany(part => part.Split(' ', '[', ']')).Select(t => t.Split('=').Last())
+            .Where(w => w.Length > 1 && (w[0] == 'i' || w[0] == 'g')).Distinct().ToList();
+        foreach (var a in wires)
+            foreach (var b in wires)
+                if (a != b && a.Split('|').Intersect(b.Split('|')).Any())
+                    return $"[NOT BUILDABLE: {a} and {b} share a source]";
         var c = Build(level, spec.ToArray());
         Verifier.Run(c, level, out int failures);
         return failures == 0 ? $"[checked in the game's simulator: all {level.Tests.Count} tests pass]" : $"[GAME SIMULATOR: {failures} TESTS FAIL]";
@@ -110,6 +117,7 @@ static partial class SelfTest
         public string? Solve(int k)
         {
             _visited.Clear();
+            if (_wired) return SolveWired(k);
             var signals = _inputs.ToList();
             var gates = new List<ulong>();
             return Dfs(signals, gates, k);
@@ -158,19 +166,8 @@ static partial class SelfTest
             bool done = true;
             foreach (var t in _targets)
             {
-                ulong res;
-                if (_wired)
-                {
-                    ulong cov = 0;
-                    foreach (var v in s) if ((v & ~t) == 0) cov |= v;
-                    res = t & ~cov;
-                    if (t == 0 || res == 0) continue;
-                }
-                else
-                {
-                    if (t == 0 || t == _full || s.Contains(t)) continue;
-                    res = t;
-                }
+                if (t == 0 || t == _full || s.Contains(t)) continue;
+                ulong res = t;
                 done = false;
                 L |= res;
                 U &= t;
@@ -178,18 +175,10 @@ static partial class SelfTest
             return (L, U, done);
         }
 
-        /// <summary>What a pin can be fed: 0, 1, any one signal, or with wired-OR the OR of any set of signals.</summary>
+        /// <summary>What a pin can be fed: 0, 1 or any one signal.</summary>
         List<ulong> PinValues(List<ulong> s)
         {
-            var set = new HashSet<ulong> { 0, _full };
-            if (_wired)
-            {
-                var ors = new HashSet<ulong> { 0 };
-                foreach (var v in s)
-                    foreach (var o in ors.ToList()) ors.Add(o | v);
-                set.UnionWith(ors);
-            }
-            else set.UnionWith(s);
+            var set = new HashSet<ulong>(s) { 0, _full };
             return set.OrderBy(v => v).ToList();
         }
 
@@ -245,6 +234,121 @@ static partial class SelfTest
             return null;
         }
 
+        // ---------------------------------------------------------- wired-OR, as the board allows it
+        //
+        // On the board every source (input or gate output) sits on exactly one wire, and a wire fed by several
+        // sources carries their OR. So the sources are grouped into nets, each net is one value, and every pin or
+        // output reads one whole net. The search keeps "open" nets, which can still take more sources but can't be
+        // read yet, and "closed" ones, which gates can read but which can't grow. Moves: close a set of open nets as
+        // one net (merging them), or add a gate that reads closed nets (its output starts a new open net). Outputs
+        // read any net at the end. Every loop-free circuit has an order of moves like that: a net is closed after its
+        // last source is made and before its first reader.
+
+        record struct Net(ulong V, string Name);
+
+        string? SolveWired(int k)
+        {
+            var open = Enumerable.Range(0, _n).Select(i => new Net(_inputs[i], "i" + i)).ToList();
+            return WiredDfs(open, new List<Net>(), new List<string>(), k);
+        }
+
+        string? WiredDfs(List<Net> open, List<Net> closed, List<string> gates, int remaining)
+        {
+            if (_clock.Elapsed.TotalSeconds > _seconds) { TimedOut = true; return null; }
+            string key = remaining + ":" + string.Join(",", closed.Select(c => c.V).Order()) + "/" + string.Join(",", open.Select(o => o.V).Order());
+            if (!_visited.Add(key)) return null;
+            if (remaining == 0)
+                return Finish(open, closed, null, "") is { } outs0 ? WiredDescribe(gates, outs0) : null;
+
+            var values = closed.Select(c => c.V).Append(0UL).Append(_full).Distinct().OrderBy(v => v).ToList();
+            var names = closed.Select(c => (c.V, c.Name)).ToList();
+            string gateName = "g" + gates.Count;
+            if (remaining == 1)
+            {
+                // the last gate is only useful on an output's net: with some open nets S it must make exactly t
+                for (int j = 0; j < _targets.Length; j++)
+                {
+                    ulong t = _targets[j];
+                    if (t == 0 || t == _full) continue;
+                    for (int mask = 0; mask < 1 << open.Count; mask++)
+                    {
+                        ulong or = 0;
+                        for (int i = 0; i < open.Count; i++) if ((mask >> i & 1) != 0) or |= open[i].V;
+                        if ((or & ~t) != 0) continue;
+                        if (LastGate(values, t & ~or, t) is not { } g) continue;
+                        var rest = open.Where((_, i) => (mask >> i & 1) == 0).ToList();
+                        string net = string.Join("|", open.Where((_, i) => (mask >> i & 1) != 0).Select(o => o.Name).Append(gateName));
+                        if (Finish(rest, closed, t, net) is not { } outs) continue;
+                        gates.Add($"{gateName}=[{Explain(names, g)}]");
+                        var d = WiredDescribe(gates, outs);
+                        gates.RemoveAt(gates.Count - 1);
+                        return d;
+                    }
+                }
+            }
+            else
+            {
+                foreach (var g in Reachable(values))
+                {
+                    if (g == 0 || g == _full) continue;   // a fixed pin does that
+                    gates.Add($"{gateName}=[{Explain(names, g)}]");
+                    var r = WiredDfs(new List<Net>(open) { new(g, gateName) }, closed, gates, remaining - 1);
+                    gates.RemoveAt(gates.Count - 1);
+                    if (r is not null || TimedOut) return r;
+                }
+            }
+            // close some open nets together, so gates can read them
+            for (int mask = 1; mask < 1 << open.Count; mask++)
+            {
+                ulong or = 0;
+                for (int i = 0; i < open.Count; i++) if ((mask >> i & 1) != 0) or |= open[i].V;
+                string net = string.Join("|", open.Where((_, i) => (mask >> i & 1) != 0).Select(o => o.Name));
+                var r = WiredDfs(open.Where((_, i) => (mask >> i & 1) == 0).ToList(), new List<Net>(closed) { new(or, net) }, gates, remaining);
+                if (r is not null || TimedOut) return r;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Wires every output to a net equal to its target: a closed net, the given special one, or several open
+        /// nets merged (an open net can only be used for one output value). Null if that isn't possible.
+        /// </summary>
+        string[]? Finish(List<Net> open, List<Net> closed, ulong? special, string specialName)
+        {
+            var res = new string[_targets.Length];
+            var chosen = new Dictionary<ulong, string>();
+            bool Assign(int o, int used)
+            {
+                if (o == _targets.Length) return true;
+                ulong t = _targets[o];
+                if (t == 0) { res[o] = "0"; return Assign(o + 1, used); }
+                if (t == _full) { res[o] = "1"; return Assign(o + 1, used); }
+                if (chosen.TryGetValue(t, out var have)) { res[o] = have; return Assign(o + 1, used); }
+                var direct = special == t ? specialName : closed.FirstOrDefault(c => c.V == t).Name;
+                if (direct is not null)
+                {
+                    chosen[t] = res[o] = direct;
+                    if (Assign(o + 1, used)) return true;
+                    chosen.Remove(t);
+                }
+                for (int mask = 1; mask < 1 << open.Count; mask++)
+                {
+                    if ((mask & used) != 0) continue;
+                    ulong or = 0;
+                    for (int i = 0; i < open.Count; i++) if ((mask >> i & 1) != 0) or |= open[i].V;
+                    if (or != t) continue;
+                    chosen[t] = res[o] = string.Join("|", open.Where((_, i) => (mask >> i & 1) != 0).Select(n => n.Name));
+                    if (Assign(o + 1, used | mask)) return true;
+                    chosen.Remove(t);
+                }
+                return false;
+            }
+            return Assign(0, 0) ? res : null;
+        }
+
+        static string WiredDescribe(List<string> gates, string[] outs) =>
+            string.Join("  ", gates.Concat(outs.Select((s, o) => $"o{o}={s}")));
+
         string Describe(List<ulong> gates)
         {
             var names = new List<(ulong V, string Name)>();
@@ -261,7 +365,7 @@ static partial class SelfTest
                 string src;
                 if (t == 0) src = "0";
                 else if (t == _full) src = "1";
-                else if (_wired) src = string.Join("|", names.Where(nv => (nv.V & ~t) == 0 && nv.V != 0).Select(nv => nv.Name));
+
                 else src = names.First(nv => nv.V == t).Name;
                 parts.Add($"o{o}={src}");
             }
@@ -272,20 +376,7 @@ static partial class SelfTest
         string Explain(List<(ulong V, string Name)> names, ulong g)
         {
             var labelled = new Dictionary<ulong, string> { [0] = "0", [_full] = "1" };
-            if (_wired)
-            {
-                var ors = new List<(ulong V, string Name)> { (0, "") };
-                foreach (var (v, name) in names)
-                    foreach (var (o, oname) in ors.ToList())
-                    {
-                        ulong nv = o | v;
-                        if (labelled.ContainsKey(nv)) continue;
-                        string nn = oname.Length == 0 ? name : oname + "|" + name;
-                        labelled[nv] = nn;
-                        ors.Add((nv, nn));
-                    }
-            }
-            else foreach (var (v, name) in names) labelled.TryAdd(v, name);
+            foreach (var (v, name) in names) labelled.TryAdd(v, name);
             var values = labelled.Keys.OrderBy(v => v).ToList();
             foreach (var a in values)
                 foreach (var b in values)
@@ -356,6 +447,11 @@ static partial class SelfTest
             return null;
         }
         if (clock.Elapsed.TotalSeconds > seconds) return null;
+        // on the board a source is on one wire: two different source sets fed to pins must not share a source
+        var sets = pins.Concat(outs).Where(f => f > 0).Distinct().ToArray();
+        for (int i = 0; i < sets.Length; i++)
+            for (int j = i + 1; j < sets.Length; j++)
+                if ((sets[i] & sets[j]) != 0) return null;
         return SeqPasses(level, k, pins, outs) ? SeqDescribe(level, k, pins, outs) : null;
     }
 
