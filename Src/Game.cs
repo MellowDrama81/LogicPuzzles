@@ -141,6 +141,7 @@ public sealed class Game
     bool _showSaves;                          // the sandbox's named-saves menu
     bool _namingSave;                         // the name prompt is for a sandbox save, not a blueprint
     float _savesScroll;
+    Blueprint? _confirmDeleteBp;              // the blueprint whose DEL was clicked, waiting for YES or NO
     NamedCircuit? _confirmDelete;             // the save whose DEL was clicked, waiting for YES or NO
     bool Overlay => _showLevels || _showBlueprints || _showSaves || _naming is not null;    string _toast = "";
     double _toastT;
@@ -1149,7 +1150,7 @@ public sealed class Game
             case Key.A when ctrl: SelectAll(); break;
             case Key.Delete:
             case Key.Backspace: DeleteSelection(); break;
-            case Key.B when !ctrl: _showBlueprints = !_showBlueprints; _bpScroll = 0; break;
+            case Key.B when !ctrl: _showBlueprints = !_showBlueprints; _bpScroll = 0; _confirmDeleteBp = null; break;
             case Key.T when !ctrl:
             case Key.Enter: RunTests(); break;
             case Key.Space: _paused = !_paused; break;
@@ -1158,6 +1159,7 @@ public sealed class Game
             case Key.Home when _tiles.Infinite: RecenterCamera(); break;
             case Key.Escape:
                 if (_painting) CancelPaint(); else if (_gateDragging || _termDragging) _gateDragging = _termDragging = _leftDown = false;
+                else if (_showBlueprints && _confirmDeleteBp is not null) _confirmDeleteBp = null;
                 else if (_showBlueprints) _showBlueprints = false;
                 else if (_confirmDelete is not null) _confirmDelete = null;
                 else if (_showSaves) _showSaves = false;
@@ -2140,7 +2142,7 @@ public sealed class Game
         float tx = ix + s + 16;
         _b.Text("BLUEPRINTS", tx, r.Y + 7, 2, Theme.Text);
         _b.Text($"{_save.Blueprints.Count} SAVED", tx, r.Y + r.H - 17, 2, Theme.Dim2);
-        if (!Overlay) _buttons.Add((r, () => { _showBlueprints = true; _bpScroll = 0; }));
+        if (!Overlay) _buttons.Add((r, () => { _showBlueprints = true; _bpScroll = 0; _confirmDeleteBp = null; }));
     }
 
     void DrawBlueprintMenu()
@@ -2174,9 +2176,12 @@ public sealed class Game
             var r = new RectF(px + 24 + i % cols * (bw + gap), top + i / cols * (bh + gap) - _bpScroll, bw, bh);
             if (r.Y < top - 1 || r.Bottom > bottom + 1) continue;   // whole cards only
             bool hover = r.Contains(_mouse);
+            bool confirming = ReferenceEquals(_confirmDeleteBp, bp);
             _b.RoundRect(r.X, r.Y, r.W, r.H, 8, hover ? Theme.ButtonHi : Theme.Button);
+            if (confirming) _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 8, 2, Theme.Fail);
             _b.Text(bp.Name, r.X + 14, r.Y + 14, 2, Theme.Text);
-            _b.Text($"{bp.GateCount} GATE{(bp.GateCount == 1 ? "" : "S")}  {bp.W}x{bp.H}", r.X + 14, r.Y + 38, 1.5f, Theme.Dim2);
+            if (confirming) _b.Text("DELETE FOR GOOD?", r.X + 14, r.Y + 38, 1.5f, Theme.Fail);
+            else _b.Text($"{bp.GateCount} GATE{(bp.GateCount == 1 ? "" : "S")}  {bp.W}x{bp.H}", r.X + 14, r.Y + 38, 1.5f, Theme.Dim2);
 
             // preview, fitted into the card's lower part
             var area = new RectF(r.X + 14, r.Y + 58, r.W - 28, r.H - 68);
@@ -2184,13 +2189,27 @@ public sealed class Game
             DrawBlueprintShape(bp, area.X, area.Y + (area.H - bp.H * s) / 2, s, Theme.WireOff, Theme.GateEdge);
 
             int index = i;
-            Button(new RectF(r.Right - 56, r.Y + 10, 46, 26), "DEL", () =>
+            if (confirming)
             {
-                Toast($"Deleted blueprint {list[index].Name}", Theme.Dim2);
-                list.RemoveAt(index);
-                _save.Write();
-            }, scale: 1.5f);
-            _buttons.Add((r, () => { _showBlueprints = false; BeginPaste(list[index]); }));
+                // deleting can't be undone, so it takes a second click
+                Button(new RectF(r.Right - 56 - 56 - 10, r.Y + 10, 56, 26), "YES", () =>
+                {
+                    Toast($"Deleted blueprint {bp.Name}", Theme.Dim2);
+                    list.Remove(bp);
+                    _confirmDeleteBp = null;
+                    _save.Write();
+                }, scale: 1.5f);
+                Button(new RectF(r.Right - 56, r.Y + 10, 46, 26), "NO", () => _confirmDeleteBp = null, scale: 1.5f);
+                _buttons.Add((r, () => _confirmDeleteBp = null));
+                continue;
+            }
+            Button(new RectF(r.Right - 56, r.Y + 10, 46, 26), "DEL", () => _confirmDeleteBp = bp, scale: 1.5f);
+            _buttons.Add((r, () =>
+            {
+                if (_confirmDeleteBp is not null) { _confirmDeleteBp = null; return; }
+                _showBlueprints = false;
+                BeginPaste(list[index]);
+            }));
         }
     }
 

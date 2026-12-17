@@ -46,7 +46,7 @@ Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 - **Select:** Shift+drag over the board. Cells inside the rectangle are selected, and gates count when their whole body is inside. Ctrl+A selects everything. Inputs and outputs are never part of a selection.
 - **Ctrl+C / Ctrl+X / Del:** copy, cut, or delete the selection (all undoable).
 - **Ctrl+V:** the copy follows the mouse, centred on it. Click to place it, and keep clicking for more copies; right-click or Esc stops. The outline is blue when it fits, amber when it will clear or touch existing wires, and red when it doesn't fit (gates need room for their pins, and cells can't go under gates or terminals). Pasted gates keep their fixed pin values, and in a puzzle they count against the gate limit.
-- **Blueprints:** Ctrl+S saves the selection as a named blueprint. **BLUEPRINTS** (top right of the board, or B) lists them with a preview; click one to place it like a paste, or DEL to delete it. Blueprints are kept in the save file and work in every level.
+- **Blueprints:** Ctrl+S saves the selection as a named blueprint. **BLUEPRINTS** (top right of the board, or B) lists them with a preview; click one to place it like a paste, or DEL to delete it (after a YES/NO check). Blueprints are kept in the save file and work in every level.
 
 ## Controls
 
