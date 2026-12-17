@@ -18,6 +18,7 @@ static class Theme
     public static readonly Color4 Dim = Color4.Hex(0x6F7A8F);
     public static readonly Color4 Dim2 = Color4.Hex(0xA3ACBF);
     public static readonly Color4 Accent = Color4.Hex(0x7AA2F7);
+    public static readonly Color4 AccentHi = Color4.Hex(0x9BB9FA);
     public static readonly Color4 On = Color4.Hex(0x4ADE80);
     public static readonly Color4 WireOff = Color4.Hex(0x4A5570);
     public static readonly Color4 PinOff = Color4.Hex(0x3A4459);
@@ -85,6 +86,10 @@ public sealed class Game
     readonly List<(RectF R, Action A)> _buttons = new();
     readonly List<(RectF R, int Row)> _rowRects = new();
     bool _showLevels;
+    bool _onMenu = true;                      // the title screen, shown on start and by M / MENU
+    int _menuSel;                             // the highlighted menu choice (arrow keys, hover)
+    readonly List<(RectF R, Action A)> _menuItems = new();
+    double _time;                             // seconds since start, for the title screen's animation
     string _toast = "";
     double _toastT;
     Color4 _toastColor = Theme.Text;
@@ -258,7 +263,7 @@ public sealed class Game
     bool OverBoard(out Hex h)
     {
         h = Hex.FromPoint(ToBoard(_mouse));
-        return Area.Contains(_mouse) && !_showLevels;
+        return Area.Contains(_mouse) && !_showLevels && !_onMenu;
     }
 
     // ------------------------------------------------------------------ editing
@@ -376,6 +381,7 @@ public sealed class Game
         {
             foreach (var (r, a) in _buttons)
                 if (r.Contains(_mouse)) { a(); return; }
+            if (_onMenu) return;
             if (_showLevels) { _showLevels = false; return; }
             foreach (var (r, row) in _rowRects)
                 if (r.Contains(_mouse))
@@ -433,6 +439,13 @@ public sealed class Game
     {
         var d = p - _mouse;
         _mouse = p;
+        if (_onMenu)
+        {
+            // the pointer takes the highlight when it moves onto a choice; the arrow keys move it otherwise
+            int i = _menuItems.FindIndex(m => m.R.Contains(p));
+            if (i >= 0) _menuSel = i;
+            return;
+        }
         if (_panning) { _cam -= d / _zoom; return; }
         if (_painting || _erasing)
         {
@@ -463,7 +476,7 @@ public sealed class Game
 
     void OnScroll(float dy)
     {
-        if (!Area.Contains(_mouse) || _showLevels) return;
+        if (!Area.Contains(_mouse) || _showLevels || _onMenu) return;
         var before = ToBoard(_mouse);
         _zoom = Math.Clamp(_zoom * MathF.Pow(1.15f, dy), 8, 160);
         _cam += before - ToBoard(_mouse);
@@ -471,8 +484,14 @@ public sealed class Game
 
     void OnKeyDown(IKeyboard kb, Key key, int scancode)
     {
+        if (_onMenu)
+        {
+            MenuKey(key);
+            return;
+        }
         switch (key)
         {
+            case Key.M: ToMenu(); break;
             case Key.Escape: if (_showLevels) _showLevels = false; else _tool = Tool.Wire; break;
             case Key.Number1: _tool = Tool.Wire; break;
             case Key.Number2: _tool = Tool.Cross; break;
@@ -511,6 +530,8 @@ public sealed class Game
     {
         if (_dirty) Recompile();
         if (_toastT > 0) _toastT -= dt;
+        _time += dt;
+        if (_onMenu) return;   // the arrow keys move the menu's highlight, and the board waits
 
         float pan = 600 * (float)dt / _zoom;
         if (Down(Key.Left)) _cam.X -= pan;
@@ -541,6 +562,15 @@ public sealed class Game
         _b.Clear();
         _buttons.Clear();
         _rowRects.Clear();
+
+        if (_onMenu)
+        {
+            DrawMainMenu();
+            DrawToast();
+            var mbg = Theme.Bg;
+            _gfx.Draw(_b.Vertices, _b.Count, mbg.R, mbg.G, mbg.B, _W, _H);
+            return;
+        }
 
         DrawBoard();
         DrawTopBar();
@@ -647,15 +677,34 @@ public sealed class Game
 
     void DrawCross(Hex h, Vector2 p)
     {
-        HexOutline(p, _zoom * 0.7f, MathF.Max(1, _zoom * 0.04f), Theme.PanelEdge);
+        // Only the wires that really pass through are drawn. Each one after the first is a bridge: a gap in the
+        // background colour is cut around it before it is drawn, so the wires under it look broken where it passes.
         float t = _zoom * 0.3f;
-        for (int axis = 0; axis < 3; axis++)
+        var axes = Enumerable.Range(0, 3).Where(a => _board.Connects(h, a) || _board.Connects(h, a + 3)).ToList();
+        if (axes.Count == 0)
         {
-            bool used = _board.Connects(h, axis) || _board.Connects(h, axis + 3);
-            var col = used ? Signal(NetOn(_comp.CrossNet.GetValueOrDefault((h, axis), -1))) : Theme.PinOff;
-            var d = Hex.SideDir(axis) * Hex.Apothem * _zoom * 1.01f;
-            _b.Line(p - d * 0.6f, p + d * 0.6f, t + _zoom * 0.14f, Theme.Board);   // gap so the axes look stacked
-            _b.Line(p - d, p + d, t, col);
+            // an unused crossing: a small hollow mark, so the cell can still be seen and erased
+            _b.Ring(p.X, p.Y, _zoom * 0.22f, MathF.Max(1.5f, _zoom * 0.05f), Theme.WireOff, 18);
+            return;
+        }
+        for (int i = 0; i < axes.Count; i++)
+        {
+            int axis = axes[i];
+            var col = Signal(NetOn(_comp.CrossNet.GetValueOrDefault((h, axis), -1)));
+            var d = Hex.SideDir(axis) * Hex.Apothem * _zoom;
+            if (i > 0)
+            {
+                // the gap: as long as the wires under it are wide, with rounded ends
+                var g = d * 0.42f;
+                float gw = t + _zoom * 0.2f;
+                _b.Line(p - g, p + g, gw, Theme.Board);
+                _b.Circle(p.X - g.X, p.Y - g.Y, gw / 2, Theme.Board, 12);
+                _b.Circle(p.X + g.X, p.Y + g.Y, gw / 2, Theme.Board, 12);
+            }
+            bool fwd = _board.Connects(h, axis), back = _board.Connects(h, axis + 3);
+            // a wire linked on one side only stops at the centre, like a wire that ends there
+            _b.Line(back ? p - d * 1.01f : p, fwd ? p + d * 1.01f : p, t, col);
+            if (!fwd || !back) _b.Circle(p.X, p.Y, t / 2, col, 12);
         }
     }
 
@@ -746,6 +795,7 @@ public sealed class Game
         _b.Rect(0, 0, _W, TopH, Theme.Panel);
         _b.Rect(0, TopH - 1, _W, 1, Theme.PanelEdge);
         _b.Text("GATES", 18, 18, 3, Theme.Accent);
+        Button(new RectF(130, 12, 90, 32), "MENU", ToMenu);
 
         float x = SideW;
         Button(new RectF(x, 12, 40, 32), "<", PrevLevel, enabled: _li != 0);
@@ -899,7 +949,7 @@ public sealed class Game
 
     string HoverInfo()
     {
-        if (!OverBoard(out var h)) return "Left drag: paint a linked wire  Right drag: erase  Middle drag / arrows: pan  Wheel: zoom  Home: fit  L: levels  T: test";
+        if (!OverBoard(out var h)) return "Left drag: paint a linked wire  Right drag: erase  Middle drag / arrows: pan  Wheel: zoom  Home: fit  L: levels  T: test  M: menu";
         var c = _board.Get(h);
         if (c is null) return _board.InBounds(h) ? "Empty" : "Off the board";
         switch (c.Kind)
@@ -946,6 +996,210 @@ public sealed class Game
         }
         var sr = new RectF(px + 24, y, pw - 48, rowH);
         Button(sr, "SANDBOX", () => SwitchTo(-1), selected: _li < 0);
+    }
+
+    // ------------------------------------------------------------------ title screen
+
+    /// <summary>The puzzle CONTINUE opens: the one on the board, or (from the sandbox) the first unsolved one.</summary>
+    int ContinueIndex => _li >= 0 ? _li : Math.Max(0, _levels.FindIndex(l => !_save.For(l.Id).Solved));
+
+    void ToMenu()
+    {
+        SaveBoard();
+        _showLevels = false;
+        _painting = _erasing = _panning = false;
+        _onMenu = true;
+        _menuSel = 0;
+    }
+
+    /// <summary>Leaves the title screen for a puzzle (-1: the sandbox), keeping the board and its undo if it's already open.</summary>
+    void OpenFromMenu(int li, bool showLevels = false)
+    {
+        if (li != _li) SwitchTo(li);
+        _onMenu = false;
+        _showLevels = showLevels;
+    }
+
+    void MenuKey(Key key)
+    {
+        int n = Math.Max(1, _menuItems.Count);
+        switch (key)
+        {
+            case Key.Up: _menuSel = (_menuSel + n - 1) % n; break;
+            case Key.Down: _menuSel = (_menuSel + 1) % n; break;
+            case Key.Enter or Key.KeypadEnter or Key.Space:
+                if (_menuSel < _menuItems.Count) _menuItems[_menuSel].A();
+                break;
+            case Key.L: OpenFromMenu(ContinueIndex, showLevels: true); break;
+            case Key.S: OpenFromMenu(-1); break;
+        }
+    }
+
+    void DrawMainMenu()
+    {
+        _b.Rect(0, 0, _W, _H, Theme.Bg);
+        _menuItems.Clear();
+        float cx = _W / 2;
+
+        // a faint hex board behind everything
+        const float hz = 30;
+        for (int col = -1; col * 1.5f * hz < _W + hz; col++)
+            for (int row = -1; row * MathF.Sqrt(3) * hz < _H + hz; row++)
+            {
+                var p = Hex.FromOffset(col, row).Center * hz;
+                HexFill(p, hz * 0.94f, Theme.Board.WithAlpha(0.45f));
+                _b.Circle(p.X, p.Y, 1.5f, Theme.Hole, 6);
+            }
+
+        // the title: a gate stepping through its four outputs, and the name
+        float titleY = MathF.Max(36, _H * 0.13f);
+        const float hr = 12, gz = 62;
+        var (tw, th) = HexTextSize("GATES", hr);
+        float total = gz * 2 + 48 + tw;
+        var gp = new Vector2(cx - total / 2 + gz, titleY + th / 2);
+        DrawTitleGate(gp, gz);
+        DrawHexText("GATES", cx - total / 2 + gz * 2 + 48, titleY, hr, Theme.Accent);
+        float y = titleY + th + 30;
+        _b.TextCentered("LOGIC ON A HEX BOARD", cx, y, 2.5f, Theme.Dim2);
+        y += 46;
+
+        // the choices
+        int solved = _levels.Count(l => _save.For(l.Id).Solved);
+        int ci = ContinueIndex;
+        bool started = solved > 0 || _save.Levels.Values.Any(s => s.Cells.Count > 0);
+        float bw = 460, bh = 62;
+        MenuChoice(new RectF(cx - bw / 2, y, bw, bh), started ? "CONTINUE" : "PLAY",
+            $"{ci + 1}. {_levels[ci].Name}  -  {solved} OF {_levels.Count} SOLVED", () => OpenFromMenu(ci), primary: true);
+        y += bh + 12;
+        MenuChoice(new RectF(cx - bw / 2, y, bw, bh), "SELECT LEVEL", $"{_levels.Count} PUZZLES, FROM NOT TO A LATCH",
+            () => OpenFromMenu(ci, showLevels: true));
+        y += bh + 12;
+        MenuChoice(new RectF(cx - bw / 2, y, bw, bh), "SANDBOX", "AN OPEN BOARD WITH NO EDGES AND NO GOALS", () => OpenFromMenu(-1));
+        y += bh + 12;
+        MenuChoice(new RectF(cx - bw / 2, y, bw, bh), "QUIT", "", () => _win.Close());
+        y += bh + 34;
+
+        // progress: a hex per puzzle, lit once it's solved; click one to open it
+        _b.TextCentered($"PROGRESS  {solved} / {_levels.Count}", cx, y, 1.5f, Theme.Dim2);
+        y += 30;
+        const float pr = 17, step = pr * 2.1f;
+        float px0 = cx - (_levels.Count - 1) * step / 2;
+        string? tip = null;
+        for (int i = 0; i < _levels.Count; i++)
+        {
+            int k = i;
+            var lv = _levels[i];
+            var s = _save.For(lv.Id);
+            var c = new Vector2(px0 + i * step, y + (i % 2 == 0 ? 0 : pr * 0.9f));   // staggered like a hex row
+            var r = new RectF(c.X - pr, c.Y - pr, pr * 2, pr * 2);
+            bool hover = r.Contains(_mouse);
+            HexFill(c, pr, s.Solved ? Theme.On : hover ? Theme.ButtonHi : Theme.Panel);
+            HexOutline(c, pr, 2, i == ci ? Theme.Accent : s.Solved ? Theme.On : Theme.PanelEdge);
+            _b.TextCentered((i + 1).ToString(), c.X, c.Y, 1, s.Solved ? Theme.Bg : Theme.Dim2);
+            _buttons.Add((r, () => OpenFromMenu(k)));
+            if (hover)
+                tip = $"{i + 1}. {lv.Name}  -  PAR {lv.Par}" + (s.Solved ? $"  BEST {s.Best}" : "  NOT SOLVED");
+        }
+        y += pr * 2 + 26;
+        if (tip is not null) _b.TextCentered(tip, cx, y, 1.5f, Theme.Text);
+
+        _b.TextCentered("UP/DOWN AND ENTER CHOOSE    L LEVELS    S SANDBOX    M RETURNS HERE FROM A BOARD", cx, _H - 26, 1.5f, Theme.Dim);
+    }
+
+    /// <summary>
+    /// Letters made for the honeycomb rather than copied from a square font. Each is 3 columns of flat-topped hexes:
+    /// the outer columns hold four hexes (half-rows 1, 3, 5, 7), the middle column sits half a row off them (half-rows
+    /// 0, 2, 4, 6, 8). So a bar is two corner hexes with the middle one raised (a top) or lowered (a bottom), and
+    /// every stroke is a chain of hexes that share a side: nothing joins only at a corner, so nothing looks broken.
+    /// Entries are (column, half-row).
+    /// </summary>
+    static readonly Dictionary<char, (int C, int H)[]> HexGlyphs = new()
+    {
+        ['G'] = [(0, 1), (0, 3), (0, 5), (0, 7), (1, 0), (2, 1), (1, 8), (2, 7), (2, 5)],
+        ['A'] = [(0, 1), (0, 3), (0, 5), (0, 7), (2, 1), (2, 3), (2, 5), (2, 7), (1, 0), (1, 4)],
+        ['T'] = [(0, 1), (1, 0), (2, 1), (1, 2), (1, 4), (1, 6), (1, 8)],
+        ['E'] = [(0, 1), (0, 3), (0, 5), (0, 7), (1, 0), (2, 1), (1, 4), (1, 8), (2, 7)],
+        ['S'] = [(0, 1), (1, 0), (2, 1), (0, 3), (1, 4), (2, 5), (2, 7), (1, 8), (0, 7)],
+    };
+
+    /// <summary>
+    /// Width and height of text drawn by <see cref="DrawHexText"/> with hexes of circumradius r: letters 3 columns
+    /// wide (1.5r apart) with a column's gap, 9 half-rows tall.
+    /// </summary>
+    static (float W, float H) HexTextSize(string s, float r)
+    {
+        int cols = Math.Max(1, s.Length * 4 - 1);
+        return ((cols - 1) * 1.5f * r + 2 * r, 5 * MathF.Sqrt(3) * r);
+    }
+
+    /// <summary>Draws text in <see cref="HexGlyphs"/> letters (other characters leave a gap).</summary>
+    void DrawHexText(string s, float x, float y, float r, Color4 c)
+    {
+        float rowH = MathF.Sqrt(3) * r;
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (!HexGlyphs.TryGetValue(s[i], out var glyph)) continue;
+            foreach (var (gc, gh) in glyph)
+            {
+                var p = new Vector2(x + r + (i * 4 + gc) * 1.5f * r, y + rowH / 2 + gh * rowH / 2);
+                HexFill(p, r * 1.16f, c.WithAlpha(0.13f));   // a soft halo, so the letters glow a little
+                HexFill(p, r * 0.93f, c);
+            }
+        }
+    }
+
+    void MenuChoice(RectF r, string label, string detail, Action action, bool primary = false)
+    {
+        int index = _menuItems.Count;
+        _menuItems.Add((r, action));
+        _buttons.Add((r, action));
+        bool sel = _menuSel == index;
+        var bg = primary ? (sel ? Theme.AccentHi : Theme.Accent) : sel ? Theme.ButtonHi : Theme.Panel;
+        _b.RoundRect(r.X, r.Y, r.W, r.H, 10, bg);
+        if (!primary) _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 10, 1.5f, sel ? Theme.Accent : Theme.PanelEdge);
+        else if (sel) _b.RoundRectOutline(r.X - 3, r.Y - 3, r.W + 6, r.H + 6, 12, 2, Theme.AccentHi.WithAlpha(0.6f));
+        var fg = primary ? Theme.Bg : Theme.Text;
+        if (detail.Length == 0) _b.TextCentered(label, r.X + r.W / 2, r.Y + r.H / 2, 3, fg);
+        else
+        {
+            _b.TextCentered(label, r.X + r.W / 2, r.Y + 22, 3, fg);
+            _b.TextCentered(detail, r.X + r.W / 2, r.Y + 46, 1.5f, primary ? Theme.Bg.WithAlpha(0.75f) : Theme.Dim2);
+        }
+    }
+
+    /// <summary>
+    /// The title's gate: every 0.9 s its inputs step through 00, 01, 10, 11, the pins light to match and the
+    /// selector swings to the output that is on, with a lit wire leaving it.
+    /// </summary>
+    void DrawTitleGate(Vector2 p, float z)
+    {
+        int o = (int)(_time / 0.9) % 4;
+        bool a = o >= 2, bIn = (o & 1) == 1;
+        // wires: into A and B, out of the output that is on
+        for (int pin = 0; pin < 6; pin++)
+        {
+            var dir = Hex.SideDir(GatePins.Side(pin, 0));
+            bool input = !GatePins.IsOutput(pin);
+            bool on = input ? (pin == 0 ? a : bIn) : pin - 2 == o;
+            if (!input && !on) continue;
+            _b.Line(p + dir * Hex.Apothem * z, p + dir * Hex.Apothem * z * 1.9f, z * 0.22f, Signal(on));
+            _b.Circle(p.X + dir.X * Hex.Apothem * z * 1.9f, p.Y + dir.Y * Hex.Apothem * z * 1.9f, z * 0.11f, Signal(on), 12);
+        }
+        HexFill(p, z, Theme.GateBody);
+        HexOutline(p, z, 3, Theme.GateEdge);
+        var sp = p + Hex.SideDir(GatePins.Side(2 + o, 0)) * Hex.Apothem * z * 0.62f;
+        _b.Line(p, sp, 5, Theme.On);
+        _b.Circle(p.X, p.Y, 5, Theme.On, 12);
+        for (int pin = 0; pin < 6; pin++)
+        {
+            var pp = p + Hex.SideDir(GatePins.Side(pin, 0)) * Hex.Apothem * z * 0.62f;
+            bool input = !GatePins.IsOutput(pin);
+            bool on = input ? (pin == 0 ? a : bIn) : pin - 2 == o;
+            var fill = on ? Theme.On : input ? Theme.Accent.WithAlpha(0.35f) : Theme.PinOff;
+            _b.Circle(pp.X, pp.Y, z * 0.2f, fill, 16);
+            if (input) _b.Ring(pp.X, pp.Y, z * 0.2f, 2, Theme.Accent, 16);
+            _b.TextCentered(GatePins.Labels[pin], pp.X, pp.Y, 1, on ? Theme.Bg : Theme.Text);
+        }
     }
 
     void DrawToast()
