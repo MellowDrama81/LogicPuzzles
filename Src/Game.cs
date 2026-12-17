@@ -2867,11 +2867,18 @@ public sealed class Game
     static string Describe(Blueprint bp)
     {
         int cells = bp.Cells.Count(ch => ch != '0');
-        return $"{bp.GateCount} gate{(bp.GateCount == 1 ? "" : "s")}, {cells} cell{(cells == 1 ? "" : "s")}";
+        string chips = bp.ChipCount > 0 ? $"{bp.ChipCount} chip{(bp.ChipCount == 1 ? "" : "s")}, " : "";
+        return $"{chips}{bp.GateCount} gate{(bp.GateCount == 1 ? "" : "s")}, {cells} cell{(cells == 1 ? "" : "s")}";
     }
 
     void BeginPaste(Blueprint bp)
     {
+        if (bp.ChipCount > 0 && !_inSandbox)
+        {
+            Toast("This has packaged chips in it, and chips work only in the sandbox", Theme.Warn);
+            return;
+        }
+        _placingChip = null;
         _pasting = bp;
         _hasSel = false;
         _fitKey = (int.MinValue, 0, 0, 0, 0);
@@ -3073,6 +3080,15 @@ public sealed class Game
         {
             float gx = x + bp.Gates[3 * k] * s, gy = y + bp.Gates[3 * k + 1] * s, b = TileBoard.Body * s;
             _b.RoundRect(gx, gy, b, b, s * 0.35f, gate);
+        }
+        // chips: their boxes, with a notch on the left like a chip's pin-1 end
+        foreach (var cp in bp.Chips ?? [])
+        {
+            var (bw, bh) = TileBoard.ChipBox(cp.Def);
+            float cx = x + cp.X * s, cy = y + cp.Y * s;
+            _b.RoundRect(cx + inset, cy + inset, bw * s - 2 * inset, bh * s - 2 * inset, s * 0.35f, gate);
+            _b.RoundRectOutline(cx + inset, cy + inset, bw * s - 2 * inset, bh * s - 2 * inset, s * 0.35f, MathF.Max(1, s * 0.08f), cell);
+            if (s >= 10) _b.TextCentered(cp.Def.Name, cx + bw * s / 2, cy + bh * s / 2, Math.Clamp(s * 0.1f, 0.8f, 2f), cell);
         }
     }
 

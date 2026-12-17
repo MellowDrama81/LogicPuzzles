@@ -618,6 +618,26 @@ static partial class SelfTest
                 copy.Compile(cc);
                 Check(cc.Chips.Length == 2 && Same(bc, cc, 5), "chip: chips on a saved board come back wired");
 
+                // copy and paste: the two chips and the wire between them, onto an empty board
+                var bpc = b.Capture(bc, x1 - 1, y - 1, x2 + bw, y + 5)!;
+                Check(bpc.ChipCount == 2, $"chip blueprint: a selection takes the chips inside it ({bpc.ChipCount})");
+                var bpj = System.Text.Json.JsonSerializer.Deserialize<Blueprint>(System.Text.Json.JsonSerializer.Serialize(bpc))!;
+                Check(bpj.ChipCount == 2 && bpj.Chips![0].Def.GateCount == not.GateCount, "chip blueprint: chips survive saving the blueprint");
+                Check(b.CheckPaste(bpj, 0, y - 1, 1, 1) == TileBoard.PasteFit.Blocked || b.CheckPaste(bpj, x1 - 1, y, 1, 1) == TileBoard.PasteFit.Blocked,
+                    "chip blueprint: can't paste chips over other chips");
+                var pb = new TileBoard(1, 1, 4, 1, 1, 60, 30);
+                var pfit = pb.CheckPaste(bpj, 20, 12, 1, 1);
+                Check(pfit != TileBoard.PasteFit.Blocked, $"chip blueprint: fits on an empty board ({pfit})");
+                pb.Paste(bpj, new Circuit(1, 1, 1, 1), 20, 12);
+                var pc = new Circuit(1, 1, 1, 1);
+                int pshorts = pb.Compile(pc);
+                Check(pshorts == 0 && pc.Chips.Length == 2 && pc.Chips.Count(ch => ch.InDrivers[0].Kind == NodeKind.Chip) == 1,
+                    "chip blueprint: pasted chips come back wired to each other");
+                var cutB = new TileBoard(1, 1, 4, 1, 1, 60, 30);
+                cutB.Paste(bpj, new Circuit(1, 1, 1, 1), 20, 12);
+                cutB.DeleteRegion(19, 11, 20 + bpj.W, 12 + bpj.H);
+                Check(cutB.PlacedChips == 0, "chip blueprint: cutting a selection removes its chips");
+
                 var (e1, err1) = b.Package(bc, x1, y, x2 - 1, y + 4, i => "I", o => "O");
                 Check(e1 is null && err1!.Contains("output"), "chip: refused without an output terminal in the selection");
                 b.RemoveChip(k2);

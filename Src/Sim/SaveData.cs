@@ -234,7 +234,10 @@ public sealed class Blueprint
     public string Cells { get; set; } = "";
     /// <summary>Per gate: body top-left x, y (relative to the blueprint), and its fixed-pin mask.</summary>
     public List<int> Gates { get; set; } = new();
+    /// <summary>Packaged chips, box top-left relative to the blueprint. Null when there are none. Sandbox only.</summary>
+    public List<ChipPlacement>? Chips { get; set; }
 
     [JsonIgnore] public int GateCount => Gates.Count / 3;
-    [JsonIgnore] public bool IsEmpty => GateCount == 0 && !Cells.Any(ch => ch != '0');
+    [JsonIgnore] public int ChipCount => Chips?.Count ?? 0;
+    [JsonIgnore] public bool IsEmpty => GateCount == 0 && ChipCount == 0 && !Cells.Any(ch => ch != '0');
 }

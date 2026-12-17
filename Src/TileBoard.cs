@@ -579,6 +579,20 @@ sealed class TileBoard
         return true;
     }
 
+    /// <summary>Chips whose whole box lies in [x0..x1] x [y0..y1] (array cells).</summary>
+    public List<int> ChipsInside(int x0, int y0, int x1, int y1)
+    {
+        var list = new List<int>();
+        for (int k = 0; k < _chips.Count; k++)
+        {
+            if (!IsChipPlaced(k)) continue;
+            var (bx, by) = ChipOrigin(k);
+            var (bw, bh) = ChipBox(_chips[k].Def);
+            if (bx >= x0 && by >= y0 && bx + bw - 1 <= x1 && by + bh - 1 <= y1) list.Add(k);
+        }
+        return list;
+    }
+
     /// <summary>Adds a chip slot (off the board), reusing a free one. Returns its index.</summary>
     public int AddChip(ChipDef def)
     {
@@ -1008,6 +1022,13 @@ sealed class TileBoard
                 gates.Add(g);
                 Grow(GatePos[g].X, GatePos[g].Y, GatePos[g].X + Body - 1, GatePos[g].Y + Body - 1);
             }
+        var chips = ChipsInside(x0, y0, x1, y1);
+        foreach (int k in chips)
+        {
+            var (bx, by) = ChipOrigin(k);
+            var (bw, bh) = ChipBox(_chips[k].Def);
+            Grow(bx, by, bx + bw - 1, by + bh - 1);
+        }
         for (int y = y0; y <= y1; y++)
             for (int x = x0; x <= x1; x++)
                 if (Paintable(x, y) && Conductive(x, y)) Grow(x, y, x, y);
@@ -1026,6 +1047,8 @@ sealed class TileBoard
                 if (c.Gates[g].Fixed[p]) mask |= 1 << p;
             bp.Gates.AddRange([GatePos[g].X - minX, GatePos[g].Y - minY, mask]);
         }
+        if (chips.Count > 0)
+            bp.Chips = chips.Select(k => new ChipPlacement { Def = _chips[k].Def, X = ChipOrigin(k).X - minX, Y = ChipOrigin(k).Y - minY }).ToList();
         return bp;
     }
 
@@ -1035,6 +1058,7 @@ sealed class TileBoard
         var removed = new List<int>();
         for (int g = 0; g < GatePos.Length; g++)
             if (BodyInside(g, x0, y0, x1, y1)) { GatePos[g] = Unplaced; removed.Add(g); }
+        foreach (int k in ChipsInside(x0, y0, x1, y1)) _chips[k].Pos = null;
         RebuildOwners();
         for (int y = Math.Max(y0, 0); y <= Math.Min(y1, Height - 1); y++)
             for (int x = Math.Max(x0, 0); x <= Math.Min(x1, Width - 1); x++)
@@ -1054,6 +1078,7 @@ sealed class TileBoard
         if (bp.GateCount > GatePos.Length - PlacedCount) return PasteFit.Blocked;
         bool warn = false;
         var temp = new List<int>();
+        var tempChips = new List<int>();
         try
         {
             for (int k = 0; k < bp.GateCount; k++)
@@ -1064,6 +1089,19 @@ sealed class TileBoard
                 if (WiresUnder(gx, gy) > 0) warn = true;
                 GatePos[g] = (gx, gy);      // held while checking the rest, without clearing anything
                 temp.Add(g);
+                RebuildOwners();
+            }
+            foreach (var cp in bp.Chips ?? [])
+            {
+                int cx = x + cp.X, cy = y + cp.Y;
+                if (!CanPlaceChip(-1, cp.Def, cx, cy, inputs, outputs)) return PasteFit.Blocked;
+                var (bw, bh) = ChipBox(cp.Def);
+                for (int j = 0; j < bh && !warn; j++)
+                    for (int i = 0; i < bw; i++)
+                        if (InBounds(cx + i, cy + j) && Cell[Index(cx + i, cy + j)] != Empty) { warn = true; break; }
+                int k = AddChip(cp.Def);
+                _chips[k].Pos = (cx + OX, cy + OY);   // held while checking the rest, without clearing anything
+                tempChips.Add(k);
                 RebuildOwners();
             }
             for (int j = 0; j < bp.H; j++)
@@ -1078,7 +1116,8 @@ sealed class TileBoard
         finally
         {
             foreach (int g in temp) GatePos[g] = Unplaced;
-            if (temp.Count > 0) RebuildOwners();
+            foreach (int k in tempChips) _chips[k].Pos = null;
+            if (temp.Count + tempChips.Count > 0) RebuildOwners();
         }
         return warn ? PasteFit.ClearsWires : PasteFit.Fits;
     }
@@ -1100,6 +1139,8 @@ sealed class TileBoard
             c.Gates[g].Output = false;
             placed.Add(g);
         }
+        foreach (var cp in bp.Chips ?? [])
+            PlaceChip(AddChip(cp.Def), x + cp.X, y + cp.Y);
         for (int j = 0; j < bp.H; j++)
             for (int i = 0; i < bp.W; i++)
                 if (bp.Cells[j * bp.W + i] != '0' && Paintable(x + i, y + j))
