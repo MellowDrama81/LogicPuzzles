@@ -7,17 +7,22 @@ public sealed class Netlist
     public List<int[]> Gates = new();
     public int[] InputNets = [];
     public int[] OutputNets = [];   // -1 when an output isn't connected to anything
+    public List<(int Net, int HalfPeriod)> Clocks = new();
 }
 
 /// <summary>
 /// Steps a netlist. Every gate takes one step: its outputs this step come from its inputs last step.
-/// A net is on when any of its drivers (gate outputs that are on, inputs that are on) is: wired-OR.
+/// A net is on when any of its drivers (gate outputs that are on, inputs that are on, clocks that are on) is:
+/// wired-OR. Clocks count steps from the last reset.
 /// </summary>
 public sealed class Simulator
 {
     public readonly Netlist Net;
     public bool[] GateOut;      // gate g's output o (0..3) at g * 4 + o
     public bool[] NetVal;
+    public long Tick;           // steps since the last reset
+
+    public bool ClockOn(int halfPeriod) => Tick / halfPeriod % 2 == 1;
 
     public Simulator(Netlist net)
     {
@@ -33,6 +38,7 @@ public sealed class Simulator
         Array.Clear(GateOut);
         for (int g = 0; g < Net.Gates.Count; g++) GateOut[g * 4] = true;
         Array.Clear(NetVal);
+        Tick = 0;
     }
 
     void Drive(bool[] inputs)
@@ -40,12 +46,14 @@ public sealed class Simulator
         Array.Clear(NetVal);
         for (int i = 0; i < Net.InputNets.Length; i++)
             if (i < inputs.Length && inputs[i] && Net.InputNets[i] >= 0) NetVal[Net.InputNets[i]] = true;
+        foreach (var (net, half) in Net.Clocks)
+            if (ClockOn(half)) NetVal[net] = true;
         for (int g = 0; g < Net.Gates.Count; g++)
             for (int o = 0; o < 4; o++)
                 if (GateOut[g * 4 + o]) NetVal[Net.Gates[g][2 + o]] = true;
     }
 
-    /// <summary>One step. Returns whether any gate output changed.</summary>
+    /// <summary>One step. Returns whether any gate output or clock changed.</summary>
     public bool Step(bool[] inputs)
     {
         Drive(inputs);
@@ -60,6 +68,9 @@ public sealed class Simulator
                 if (GateOut[g * 4 + o] != v) { GateOut[g * 4 + o] = v; changed = true; }
             }
         }
+        foreach (var (_, half) in Net.Clocks)
+            if ((Tick + 1) % half == 0) changed = true;   // this clock flips as the step ends
+        Tick++;
         Drive(inputs);
         return changed;
     }

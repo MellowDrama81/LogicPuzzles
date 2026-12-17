@@ -37,12 +37,12 @@ readonly record struct RectF(float X, float Y, float W, float H)
     public bool Contains(Vector2 p) => p.X >= X && p.X < X + W && p.Y >= Y && p.Y < Y + H;
 }
 
-enum Tool { Wire, Cross, Gate, Erase, In, Out }
+enum Tool { Wire, Cross, Gate, Erase, In, Out, Clock }
 
 public sealed class Game
 {
     const float TopH = 56, SideW = 380, BottomH = 36;
-    static readonly string[] ToolNames = ["WIRE", "CROSS", "GATE", "ERASE", "IN", "OUT"];
+    static readonly string[] ToolNames = ["WIRE", "CROSS", "GATE", "ERASE", "IN", "OUT", "CLOCK"];
     static readonly float[] Speeds = [1, 2, 5, 10, 30, 60, 240, 1000];
 
     readonly IWindow _win;
@@ -128,7 +128,7 @@ public sealed class Game
         _selRow = -1;
         _inputs = new bool[Level.Inputs.Length];
         _save.Current = Level.Id;
-        if (!Level.Sandbox && _tool is Tool.In or Tool.Out) _tool = Tool.Wire;
+        if (!Level.Sandbox && _tool is Tool.In or Tool.Out or Tool.Clock) _tool = Tool.Wire;
         _dirty = true;
         _layoutValid = false;
         FitView();
@@ -353,6 +353,9 @@ public sealed class Game
                 var kind = _tool == Tool.In ? CellKind.In : CellKind.Out;
                 if (c is null || c.Kind is CellKind.Wire or CellKind.Cross) SetCell(h, new Cell(kind, Index: NextIndex(kind)));
                 break;
+            case Tool.Clock:
+                if (c is null || c.Kind is CellKind.Wire or CellKind.Cross) SetCell(h, new Cell(CellKind.Clock, Index: ClockRate.Default));
+                break;
         }
         EndStroke();
     }
@@ -407,9 +410,9 @@ public sealed class Game
 
         _pressHex = h;
         _dragged = false;
-        if (_board.Get(h) is { Kind: CellKind.In } && _tool != Tool.Erase)
+        if (_board.Get(h) is { Kind: CellKind.In or CellKind.Clock } && _tool != Tool.Erase)
         {
-            // a click toggles the input; a drag paints a wire out of it
+            // a click toggles the input (or changes the clock's rate); a drag paints a wire out of it
             _painting = true;
             _lastHex = h;
             BeginStroke();
@@ -469,6 +472,9 @@ public sealed class Game
                 if (input.Index < _inputs.Length) _inputs[input.Index] = !_inputs[input.Index];
                 _selRow = -1;
             }
+            // a click on a clock makes it slower, a shift-click faster, wrapping round
+            if (button == MouseButton.Left && _painting && !_dragged && _board.Get(_pressHex) is { Kind: CellKind.Clock, Locked: false } clock)
+                SetCell(_pressHex, clock with { Index = (clock.Index + (Shift ? -1 : 1) + ClockRate.Count) % ClockRate.Count });
             _painting = _erasing = false;
             EndStroke();
         }
@@ -499,6 +505,7 @@ public sealed class Game
             case Key.Number4: _tool = Tool.Erase; break;
             case Key.Number5 when Level.Sandbox: _tool = Tool.In; break;
             case Key.Number6 when Level.Sandbox: _tool = Tool.Out; break;
+            case Key.Number7 when Level.Sandbox: _tool = Tool.Clock; break;
             case Key.R: Rotate(Shift ? -1 : 1); break;
             case Key.Z when Ctrl: if (Shift) Redo(); else Undo(); break;
             case Key.Y when Ctrl: Redo(); break;
@@ -544,8 +551,9 @@ public sealed class Game
         int steps = (int)Math.Min(_simAcc, 2000);
         _simAcc -= steps;
         if (_simAcc > 1) _simAcc = 0;
+        bool clocked = _comp.Netlist.Clocks.Count > 0;   // a clock keeps time even while the rest is settled
         for (int i = 0; i < steps; i++)
-            if (!_sim.Step(_inputs)) break;   // settled: nothing more will change
+            if (!_sim.Step(_inputs) && !clocked) break;   // settled: nothing more will change
     }
 
     // ------------------------------------------------------------------ drawing
@@ -643,6 +651,7 @@ public sealed class Game
                 case CellKind.Cross: DrawCross(h, p); break;
                 case CellKind.Gate: DrawGate(h, p, c.Rot, _comp.GateIndex.GetValueOrDefault(h, -1), 1); break;
                 case CellKind.In or CellKind.Out: DrawTerminal(h, p, c); break;
+                case CellKind.Clock: DrawClock(h, p, c); break;
             }
         }
 
@@ -652,7 +661,7 @@ public sealed class Game
             var p = ToScreen(hh.Center);
             var cell = _board.Get(hh);
             bool ok = CanPlace(hh);
-            if (_tool == Tool.Gate && ok && cell?.Kind != CellKind.Gate && cell?.Kind is not (CellKind.In or CellKind.Out))
+            if (_tool == Tool.Gate && ok && cell?.Kind != CellKind.Gate && cell?.Kind is not (CellKind.In or CellKind.Out or CellKind.Clock))
                 DrawGate(hh, p, _rot, -1, 0.45f);
             else if (cell?.Kind != CellKind.Gate || _tool == Tool.Erase)
                 HexOutline(p, _zoom * 0.96f, MathF.Max(1.5f, _zoom * 0.05f),
@@ -772,6 +781,37 @@ public sealed class Game
         if (_zoom >= 24) _b.TextCentered(name, p.X, p.Y - _zoom * 0.3f, LabelScale, Theme.Text);
     }
 
+    /// <summary>A clock: a hex with a square wave on it, lit while the clock is on, and its period in steps.</summary>
+    void DrawClock(Hex h, Vector2 p, Cell c)
+    {
+        bool on = NetOn(_comp.CellNet.GetValueOrDefault(h, -1));
+        for (int s = 0; s < 6; s++)
+            if (_board.Connects(h, s))
+                _b.Line(p, p + Hex.SideDir(s) * Hex.Apothem * _zoom * 1.01f, _zoom * 0.3f, Signal(on));
+        HexFill(p, _zoom * 0.8f, Theme.Panel);
+        HexOutline(p, _zoom * 0.8f, MathF.Max(2, _zoom * 0.06f), on ? Theme.On : Theme.Accent);
+
+        // the wave: low, up, high, down, low
+        float w = _zoom * 0.27f, hgt = _zoom * 0.14f, t = MathF.Max(1.5f, _zoom * 0.06f);
+        float cy = p.Y + (_zoom >= 24 ? _zoom * 0.05f : 0);
+        var col = on ? Theme.On : Theme.Accent;
+        Vector2[] pts =
+        [
+            new(p.X - w * 1.5f, cy + hgt), new(p.X - w * 0.5f, cy + hgt), new(p.X - w * 0.5f, cy - hgt),
+            new(p.X + w * 0.5f, cy - hgt), new(p.X + w * 0.5f, cy + hgt), new(p.X + w * 1.5f, cy + hgt),
+        ];
+        for (int i = 0; i + 1 < pts.Length; i++)
+        {
+            _b.Line(pts[i], pts[i + 1], t, col);
+            _b.Circle(pts[i + 1].X, pts[i + 1].Y, t / 2, col, 8);
+        }
+        if (_zoom >= 24)
+        {
+            _b.TextCentered("CLK", p.X, p.Y - _zoom * 0.36f, LabelScale, Theme.Text);
+            _b.TextCentered(ClockRate.Period(c.Index).ToString(), p.X, p.Y + _zoom * 0.42f, LabelScale, Theme.Dim2);
+        }
+    }
+
     string TerminalName(Cell c)
     {
         var names = c.Kind == CellKind.In ? Level.Inputs : Level.Outputs;
@@ -831,7 +871,7 @@ public sealed class Game
         y += 14;
 
         // tools
-        int nTools = Level.Sandbox ? 6 : 4;
+        int nTools = Level.Sandbox ? 7 : 4;
         float bw = (w - 6 * 2) / 3;
         for (int i = 0; i < nTools; i++)
         {
@@ -975,6 +1015,8 @@ public sealed class Game
             case CellKind.Cross: return "Crossing: links on opposite sides pass straight through, apart from the others (click with CROSS to make it a wire)";
             case CellKind.In: return $"Input {TerminalName(c)}: click to toggle";
             case CellKind.Out: return $"Output {TerminalName(c)}: {(NetOn(_comp.CellNet[h]) ? "ON" : "off")}";
+            case CellKind.Clock:
+                return $"Clock: {ClockRate.HalfPeriod(c.Index)} steps off, {ClockRate.HalfPeriod(c.Index)} on, now {(NetOn(_comp.CellNet[h]) ? "ON" : "off")}   Click: slower  Shift+click: faster";
             case CellKind.Gate:
             {
                 int side = Hex.SideToward(ToBoard(_mouse) - h.Center);

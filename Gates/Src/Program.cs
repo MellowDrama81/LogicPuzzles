@@ -205,6 +205,33 @@ static class SelfTest
             failed += Check("removing a cell drops the links to it", o[0] && o[1] && !b.Cells[x].Linked(4));
         }
 
+        // a clock: off for a half period, then on for one, and a gate one step behind it
+        {
+            var b = new Board(10, 10);
+            var clk = Hex.FromOffset(3, 4);
+            var gate = clk.Neighbor(0);                     // the clock on the gate's A side, so 00 is NOT clock
+            b.Cells[clk] = new Cell(CellKind.Clock, Index: 1);   // half period 2
+            b.Cells[gate] = new Cell(CellKind.Gate, 0);
+            b.Cells[gate.Neighbor(4)] = new Cell(CellKind.Out, Index: 0);
+            b.Cells[clk.Neighbor(3)] = new Cell(CellKind.Out, Index: 1);
+            b.SetLink(gate, 3, true);
+            b.SetLink(gate, 4, true);
+            b.SetLink(clk, 3, true);
+            var sim = new Simulator(b.Compile(0, 2).Netlist);
+            string clock = "", not = "";
+            for (int i = 0; i < 8; i++)
+            {
+                sim.Step([]);
+                clock += sim.Output(1) ? "1" : "0";
+                not += sim.Output(0) ? "1" : "0";
+            }
+            failed += Check("a clock toggles every half period", clock == "01100110");
+            failed += Check("a gate follows a clock a step behind", not == "11001100");
+            failed += Check("a clock is never settled", !sim.Settle([], 50));
+            sim.Reset();
+            failed += Check("reset restarts a clock", sim.Tick == 0 && !sim.ClockOn(2));
+        }
+
         // hex maths
         {
             bool ok = true;

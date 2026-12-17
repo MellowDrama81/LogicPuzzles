@@ -1,6 +1,17 @@
 namespace Gates;
 
-public enum CellKind { Wire, Cross, Gate, In, Out }
+public enum CellKind { Wire, Cross, Gate, In, Out, Clock }
+
+/// <summary>
+/// A clock cell drives its net on and off by itself. Its Index picks the rate: it stays off, then on, for
+/// <see cref="HalfPeriod"/> steps each, counting steps from the last reset.
+/// </summary>
+public static class ClockRate
+{
+    public const int Count = 7, Default = 4;
+    public static int HalfPeriod(int index) => 1 << Math.Clamp(index, 0, Count - 1);
+    public static int Period(int index) => 2 * HalfPeriod(index);
+}
 
 /// <summary>
 /// What sits on one hex. Empty hexes have no cell. Links has bit d set when the cell is linked across side d;
@@ -132,7 +143,7 @@ public sealed class Board
         {
             switch (c.Kind)
             {
-                case CellKind.Wire or CellKind.In or CellKind.Out: cellNode[h] = uf.Add(); break;
+                case CellKind.Wire or CellKind.In or CellKind.Out or CellKind.Clock: cellNode[h] = uf.Add(); break;
                 case CellKind.Cross: for (int a = 0; a < 3; a++) crossNode[(h, a)] = uf.Add(); break;
                 case CellKind.Gate: for (int s = 0; s < 6; s++) pinNode[(h, s)] = uf.Add(); break;
             }
@@ -183,6 +194,7 @@ public sealed class Board
                 cellNet[h] = net;
                 if (c.Kind == CellKind.In && c.Index < inputCount) nl.InputNets[c.Index] = net;
                 if (c.Kind == CellKind.Out && c.Index < outputCount) nl.OutputNets[c.Index] = net;
+                if (c.Kind == CellKind.Clock) nl.Clocks.Add((net, ClockRate.HalfPeriod(c.Index)));
             }
         }
         nl.NetCount = netOf.Count;

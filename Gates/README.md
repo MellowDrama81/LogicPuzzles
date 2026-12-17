@@ -38,7 +38,7 @@ Choose with the mouse, or with Up/Down and Enter; L and S jump straight to the l
 
 Fourteen puzzles from NOT to a full adder, a two-bit comparator, a decoder and a set/reset latch. Each one has a truth table and a par gate count. TEST runs every row: combinational levels start each row from reset; sequential ones (LATCH) run the rows in order and keep their state. A row counts only when the circuit settles. Click a row to load its inputs onto the board; the outputs' outlines then turn green or red.
 
-**SANDBOX** is an open board with no edges. Place inputs and outputs with the IN and OUT tools (5 and 6).
+**SANDBOX** is an open board with no edges. Place inputs and outputs with the IN and OUT tools (5 and 6), and clocks with the CLOCK tool (7). A clock drives its wires by itself: off for half its period, then on, counting steps from the last reset. The number on it is its period in steps (2 to 128, 32 to start with). Click a clock to double its period, or Shift+click to halve it; a drag paints a wire out of it. While a clock is on the board, the simulation keeps running even when everything else has settled.
 
 ## Build & run
 
@@ -57,7 +57,7 @@ Progress and boards are saved to `%LOCALAPPDATA%\GatesGame\save.json`; set `GATE
 
 | Action | How |
 |---|---|
-| Tools | 1 wire, 2 cross, 3 gate, 4 erase (5 in, 6 out in the sandbox) |
+| Tools | 1 wire, 2 cross, 3 gate, 4 erase (5 in, 6 out, 7 clock in the sandbox) |
 | Rotate | R over a gate (or, elsewhere, the rotation for the next gate); click a gate with the GATE tool |
 | Toggle an input | Click it (dragging from it paints a wire instead) |
 | Erase | Right-drag |
