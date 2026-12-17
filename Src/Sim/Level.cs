@@ -40,6 +40,29 @@ public static class Verifier
     /// Runs every test row on a copy of the circuit. Combinational levels reset all gates to 0
     /// before each row; sequential levels reset once and then play the rows in order.
     /// </summary>
+    /// <summary>
+    /// Plays a sequence of input rows on a copy of the circuit and records what every output shows once each row
+    /// settles. Like a sequential level, the circuit is reset once and keeps its state between rows, unless
+    /// <paramref name="resetEachRow"/> is set. Rows shorter than the circuit's inputs leave the rest at 0.
+    /// </summary>
+    public static (bool[] Out, bool Stable)[] Record(Circuit live, IReadOnlyList<bool[]> rows, bool resetEachRow)
+    {
+        var c = live.Clone();
+        c.ResetState();
+        var result = new (bool[] Out, bool Stable)[rows.Count];
+        for (int r = 0; r < rows.Count; r++)
+        {
+            if (resetEachRow) c.ResetState();
+            Array.Clear(c.Inputs);
+            Array.Copy(rows[r], c.Inputs, Math.Min(rows[r].Length, c.Inputs.Length));
+            bool stable = c.Settle(MaxSettleSteps);
+            var outs = new bool[c.OutputDrivers.Length];
+            for (int o = 0; o < outs.Length; o++) outs[o] = c.OutputValue(o);
+            result[r] = (outs, stable);
+        }
+        return result;
+    }
+
     public static RowResult[] Run(Circuit live, Level level, out int failures)
     {
         var c = live.Clone();

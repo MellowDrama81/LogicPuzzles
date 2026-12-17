@@ -85,6 +85,19 @@ static partial class SelfTest
                               (failures > 0 ? "  results: " + string.Join(",", results) : ""));
             if (!ok) failed++;
         }
+        // the sandbox's sequence recorder, played with each level's own test inputs, must see the expected outputs
+        foreach (var level in Levels.All())
+        {
+            if (!Solutions.TryGetValue(level.Id, out var spec)) continue;
+            var rec = Verifier.Record(Build(level, spec), level.Tests.Select(t => t.In).ToList(), resetEachRow: !level.Sequential);
+            for (int r = 0; r < rec.Length; r++)
+                if (!rec[r].Stable || !rec[r].Out.Take(level.Outputs.Length).SequenceEqual(level.Tests[r].Out))
+                {
+                    Console.WriteLine($"{level.Id,-8} FAIL sequence recorder disagrees on row {r + 1}");
+                    failed++;
+                    break;
+                }
+        }
         Console.WriteLine(failed == 0 ? "All reference solutions pass." : $"{failed} level(s) failed.");
         return failed == 0 ? 0 : 1;
     }

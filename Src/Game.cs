@@ -85,6 +85,10 @@ public sealed class Game
     RowResult[] _results = [];
     bool _solvedNow;
     int _selectedRow = -1;
+    // sandbox input sequence: rows of input values (index = input slot), played in order by RUN
+    readonly List<bool[]> _seq = new();
+    bool _seqReset;                                  // reset the circuit before every row instead of keeping state
+    (bool[] Out, bool Stable)[]? _seqOut;            // what each output showed on each row in the last run
     float _scroll;
 
     bool _paused;
@@ -220,6 +224,7 @@ public sealed class Game
             dto.ApplyTo(_c);
             LoadBoard(dto);
         }
+        LoadSequence(sandbox ? dto : null);
         Recompile();
         _c.ResetState();
         _undo.Clear();
@@ -251,8 +256,10 @@ public sealed class Game
             dto.Tiles = _tiles.SerializeRegion(x, y, w, h);
             dto.GatePos = _tiles.SerializeGatesRegion(x, y);
             (dto.TilesX, dto.TilesY, dto.TilesW, dto.TilesH) = (x, y, w, h);
+            if (_inSandbox) StoreSequence(dto);
             return dto.Compact();
         }
+        if (_inSandbox) StoreSequence(dto);
         dto.Tiles = _tiles.Serialize();
         dto.GatePos = _tiles.SerializeGates();
         // the cells define the wiring, so the per-gate driver lists aren't saved
@@ -264,7 +271,23 @@ public sealed class Game
         EnsureSlotsFor(dto);
         dto.ApplyTo(_c);
         LoadBoard(dto);
+        if (_inSandbox) LoadSequence(dto);
         Recompile();
+    }
+
+    void StoreSequence(CircuitDto dto)
+    {
+        dto.Seq = _seq.Count == 0 ? null : _seq.Select(row => new string(row.Select(v => v ? '1' : '0').ToArray())).ToList();
+        dto.SeqReset = _seqReset ? true : null;
+    }
+
+    void LoadSequence(CircuitDto? dto)
+    {
+        _seq.Clear();
+        if (dto?.Seq is { } rows)
+            foreach (var row in rows) _seq.Add(row.Select(ch => ch == '1').ToArray());
+        _seqReset = dto?.SeqReset == true;
+        _seqOut = null;
     }
 
     /// <summary>On a level without a gate limit, makes sure there are gate slots for everything in a save.</summary>
@@ -324,6 +347,7 @@ public sealed class Game
         _version++;
         Recompile();
         Array.Clear(_results);
+        _seqOut = null;
         _solvedNow = false;
     }
 
@@ -357,7 +381,8 @@ public sealed class Game
     void RunTests()
     {
         var lv = Level;
-        if (lv.Tests.Count == 0) { Toast("The sandbox has no tests", Theme.Dim2); return; }
+        if (_inSandbox) { RunSequence(); return; }
+        if (lv.Tests.Count == 0) return;
         _results = Verifier.Run(_c, lv, out int failures);
         if (failures == 0)
         {
@@ -379,7 +404,158 @@ public sealed class Game
     void SelectRow(int row)
     {
         _selectedRow = row;
+        if (_inSandbox)
+        {
+            // load a sequence row onto the board's inputs
+            Array.Clear(_c.Inputs);
+            Array.Copy(_seq[row], _c.Inputs, Math.Min(_seq[row].Length, _c.Inputs.Length));
+            return;
+        }
         Array.Copy(Level.Tests[row].In, _c.Inputs, _c.Inputs.Length);
+    }
+
+    // ================================================================== sandbox sequence
+
+    void RunSequence()
+    {
+        if (_seq.Count == 0) { Toast("Add rows to the sequence first: set the inputs, then + ROW", Theme.Dim2); return; }
+        _seqOut = Verifier.Record(_c, _seq, _seqReset);
+        int bad = Array.FindIndex(_seqOut, r => !r.Stable);
+        if (bad >= 0) Toast($"Recorded {_seq.Count} rows; row {bad + 1} never settles (it oscillates)", Theme.Warn);
+        else Toast($"Recorded the outputs for {_seq.Count} row{(_seq.Count == 1 ? "" : "s")}", Theme.Pass);
+    }
+
+    /// <summary>Adds a row holding the inputs as they are on the board now, after the selected row or at the end.</summary>
+    void AddSeqRow()
+    {
+        PushUndo();
+        int at = _selectedRow >= 0 && _selectedRow < _seq.Count ? _selectedRow + 1 : _seq.Count;
+        _seq.Insert(at, (bool[])_c.Inputs.Clone());
+        _selectedRow = at;
+        _seqOut = null;
+        if (at == _seq.Count - 1) _scroll = float.MaxValue;   // clamped when drawn
+    }
+
+    /// <summary>Removes the selected row, or the last one.</summary>
+    void RemoveSeqRow()
+    {
+        if (_seq.Count == 0) return;
+        PushUndo();
+        int at = _selectedRow >= 0 && _selectedRow < _seq.Count ? _selectedRow : _seq.Count - 1;
+        _seq.RemoveAt(at);
+        _selectedRow = -1;
+        _seqOut = null;
+    }
+
+    void ToggleSeqCell(int row, int input)
+    {
+        PushUndo();
+        var r = _seq[row];
+        if (input >= r.Length) { Array.Resize(ref r, _c.Inputs.Length); _seq[row] = r; }
+        r[input] = !r[input];
+        _seqOut = null;
+        if (row == _selectedRow && input < _c.Inputs.Length) _c.Inputs[input] = r[input];
+    }
+
+    void DrawSequence(float x, float y, float w, float h)
+    {
+        const float s = 2, rowH = 20;
+        _b.Text("SEQUENCE", x, y, 2, Theme.Text);
+        Button(new RectF(x + w - 180, y - 7, 180, 26), _seqReset ? "RESET EACH ROW" : "KEEP STATE", () =>
+        {
+            PushUndo();
+            _seqReset = !_seqReset;
+            _seqOut = null;
+        }, scale: 1.5f);
+        y += 28;
+        Button(new RectF(x, y, 150, 34), "RUN  (T)", RunSequence, primary: true, enabled: _seq.Count > 0);
+        Button(new RectF(x + 158, y, (w - 166) / 2, 34), "+ ROW", AddSeqRow);
+        Button(new RectF(x + 166 + (w - 166) / 2, y, (w - 166) / 2, 34), "- ROW", RemoveSeqRow, enabled: _seq.Count > 0);
+        y += 44;
+
+        if (_seq.Count == 0)
+        {
+            foreach (var line in Batch2D.Wrap("Set the inputs on the board, then + ROW to add them as a row. RUN plays the rows in order and records what each output shows.", w, 2))
+            {
+                _b.Text(line, x, y, 2, Theme.Dim);
+                y += 18;
+            }
+            return;
+        }
+        if (_seqOut is null) _b.Text("Not run yet", x, y, 2, Theme.Dim);
+        else if (_seqOut.Any(r => !r.Stable)) _b.Text("SOME ROWS OSCILLATE", x, y, 2, Theme.Warn);
+        else _b.Text($"RECORDED {_seqOut.Length} ROW{(_seqOut.Length == 1 ? "" : "S")}", x, y, 2, Theme.Pass);
+        y += 26;
+        h = _side.Bottom - 10 - y;
+        if (h < rowH * 3) return;
+
+        // columns: row number, the placed inputs, then the placed outputs
+        var cols = new List<(int Index, string Name, float X, bool IsOut)>();
+        float cx = x + 34, right = x + w - 4;
+        bool clipped = false;
+        foreach (bool isOut in new[] { false, true })
+        {
+            int count = isOut ? _c.OutputDrivers.Length : _c.Inputs.Length;
+            for (int i = 0; i < count; i++)
+            {
+                if (!_tiles.IsTerminalPlaced(isOut, i)) continue;
+                string name = isOut ? OutName(i) : InName(i);
+                float cw = MathF.Max(Batch2D.TextWidth(name, s), 12) + 12;
+                if (cx + cw > right) { clipped = true; continue; }
+                cols.Add((i, name, cx, isOut));
+                cx += cw;
+            }
+            if (!isOut) cx += 14;
+        }
+        float sepX = cols.FirstOrDefault(c => c.IsOut).X - 9;
+
+        _b.Text("#", x, y, s, Theme.Dim);
+        foreach (var col in cols) _b.Text(col.Name, col.X, y, s, col.IsOut ? Theme.Warn : Theme.Accent);
+        y += rowH;
+        _b.Rect(x - 6, y - 5, w + 12, 1, Theme.PanelEdge);
+
+        int n = _seq.Count;
+        int visible = Math.Max(1, (int)((h - rowH - 22) / rowH));
+        int maxScroll = Math.Max(0, n - visible);
+        _scroll = Math.Clamp(_scroll, 0, maxScroll);
+        int first = (int)_scroll, last = Math.Min(n, first + visible);
+        for (int r = first; r < last; r++)
+        {
+            var row = _seq[r];
+            var rect = new RectF(x - 6, y - 3, w + 12, rowH);
+            if (r == _selectedRow) _b.Rect(rect.X, rect.Y, rect.W, rect.H, Theme.RowHi);
+            else if (rect.Contains(_mouse) && !Overlay) _b.Rect(rect.X, rect.Y, rect.W, rect.H, Theme.RowHover);
+            _b.Text((r + 1).ToString(), x, y, s, Theme.Dim);
+            var rec = _seqOut is not null && r < _seqOut.Length ? _seqOut[r] : default;
+            foreach (var col in cols)
+            {
+                float dx = col.X + (Batch2D.TextWidth(col.Name, s) - Batch2D.TextWidth("0", s)) / 2;
+                if (col.IsOut)
+                {
+                    if (rec.Out is null) { _b.Text("-", dx, y, s, Theme.Dim); continue; }
+                    bool v = col.Index < rec.Out.Length && rec.Out[col.Index];
+                    _b.Text(v ? "1" : "0", dx, y, s, !rec.Stable ? Theme.Warn : v ? Theme.Pass : Theme.Dim2);
+                }
+                else
+                {
+                    bool v = col.Index < row.Length && row[col.Index];
+                    var cell = new RectF(col.X - 4, y - 3, Batch2D.TextWidth(col.Name, s) + 8, rowH);
+                    if (cell.Contains(_mouse) && !Overlay) _b.RoundRect(cell.X, cell.Y + 1, cell.W, cell.H - 2, 4, Theme.ButtonHi);
+                    _b.Text(v ? "1" : "0", dx, y, s, v ? Theme.Text : Theme.Dim);
+                    int ri = r, ii = col.Index;
+                    _buttons.Add((cell, () => ToggleSeqCell(ri, ii)));
+                }
+            }
+            if (cols.Any(c => c.IsOut)) _b.Rect(sepX, y - 3, 1, rowH, Theme.PanelEdge);
+            if (rec.Out is not null && !rec.Stable) _b.Text("OSC", right - Batch2D.TextWidth("OSC", 1.5f), y + 2, 1.5f, Theme.Warn);
+            _rowRects.Add((r, rect));
+            y += rowH;
+        }
+
+        y += 4;
+        string footer = maxScroll > 0 ? $"ROWS {first + 1}-{last} OF {n} (SCROLL)" : "Click a 0/1 to flip it, a row to load it.";
+        if (clipped) footer += "  SOME COLUMNS HIDDEN";
+        _b.Text(footer, x, y, 1.5f, Theme.Dim);
     }
 
     void Toast(string text, Color4 color)
@@ -631,7 +807,7 @@ public sealed class Game
     int MatchingRow()
     {
         var lv = Level;
-        if (lv.Sequential) return _selectedRow;
+        if (lv.Sequential || _inSandbox) return _selectedRow;
         for (int r = 0; r < lv.Tests.Count; r++)
             if (lv.Tests[r].In.AsSpan().SequenceEqual(_c.Inputs)) return r;
         return -1;
@@ -1585,11 +1761,7 @@ public sealed class Game
 
         if (lv.Tests.Count == 0)
         {
-            foreach (var line in Batch2D.Wrap("Free play: inputs can be toggled by clicking them. Use PAUSE and STEP to watch signals move one gate at a time.", w, 2))
-            {
-                _b.Text(line, x, y, 2, Theme.Dim);
-                y += 18;
-            }
+            DrawSequence(x, y, w, _side.Bottom - 10 - y);
             return;
         }
 

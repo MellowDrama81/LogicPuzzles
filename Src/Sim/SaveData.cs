@@ -31,7 +31,10 @@ public sealed class CircuitDto
     public int TilesY { get; set; }
     public int TilesW { get; set; }
     public int TilesH { get; set; }
-
+    /// <summary>Sandbox input sequence: one string per row, one '0'/'1' per input. Null when there is none.</summary>
+    public List<string>? Seq { get; set; }
+    /// <summary>The sequence resets the circuit before every row (null = keeps state, like a sequential level).</summary>
+    public bool? SeqReset { get; set; }
     public static CircuitDto From(Circuit c)
     {
         var dto = new CircuitDto { Cols = c.Cols, Rows = c.Rows, Drivers = new(), Outputs = new() };
