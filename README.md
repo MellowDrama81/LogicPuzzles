@@ -43,6 +43,8 @@ The board is a grid of cells, and the board starts empty. Drag gates from **ADD 
 Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 
 
+- **8-segment displays:** a display is a 7-segment digit plus a decimal point, a box `TileBoard.DispW` × `DispH` (7 × 17) cells with eight pins down its left side, two cells apart: A (top), B, C, D, E, F, G (middle) and DP. In the sandbox, drag one from **ADD DISPLAY**, drag its box to move it, and right-click it or drop it on the palette to remove it; each lit segment shows the wire reaching its pin, and displays are saved by world cell. A puzzle with `Display = true` has exactly eight outputs (A..G, DP) that form a fixed display on the right edge of its board: the outputs' pin cells sit two apart down the edge and the display is drawn beside them. Its segments are checked like any other outputs; when a test row is selected, segments that differ from it show red and the wanted digit is drawn under the display. The **DIGIT DISPLAY** puzzle (show B1 B0 as 0-3) uses one.
+
 ### Copy, paste and blueprints
 
 - **Select:** Shift+drag over the board. Cells inside the rectangle are selected, and gates count when their whole body is inside. Ctrl+A selects everything. Inputs and outputs are never part of a selection.
@@ -62,6 +64,7 @@ Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 | Add a gate | Drag it from ADD GATE onto the grid |
 | Move a gate | Drag its body (wires stay where they are) |
 | Remove a gate | Right-click it, or drag it back onto ADD GATE |
+| Displays (sandbox) | Drag from ADD DISPLAY onto the grid; drag a display to move it; right-click it (or drop it on the palette) to remove it |
 | Run tests | `T` / Enter |
 | Undo | Ctrl+Z |
 | Pause / step | Space / `S` |

@@ -62,6 +62,9 @@ static partial class SelfTest
         ["full"] = ["0: A=i2 W=1", "1: A=i0 B=i1 W=i2 X=g0 Y=g0 Z=i2", "2: A=i0 B=i1 X=i2 Y=i2 Z=1", "o0=g1", "o1=g2"],
         ["mux4"] = ["0: A=i0 B=i1 W=i2 X=i3 Y=i4 Z=i5", "o0=g0"],
         ["par4"] = ["0: A=i0 B=i1 X=1 Y=1", "1: A=i3 W=1", "2: A=g0 B=i2 W=i3 X=g1 Y=g1 Z=i3", "o0=g2"],
+        // segments for 0-3: a = d (not 1), b always on, c (not 2), e (0 or 2), f (only 0), g = B1, dp off
+        ["digit"] = ["0: A=i0 B=i1 W=1 Y=1 Z=1", "1: W=1", "2: A=i0 B=i1 W=1 X=1 Z=1", "3: A=i1 W=1", "4: A=i0 B=i1 W=1",
+                     "o0=g0", "o1=g1", "o2=g2", "o3=g0", "o4=g3", "o5=g4", "o6=i0"],
         // g0 = A1 XNOR B1 (high bits equal), shared by both outputs; found by --pars
         ["cmp"] = ["0: A=i0 B=i2 W=1 Z=1", "1: A=g0 B=i3 W=i0 X=i0 Y=i1", "2: A=i1 B=i3 W=g0 Z=g0", "o0=g1", "o1=g2"],
         ["add2"] = ["0: A=i1 B=i3 X=1 Y=1", "1: A=i1 B=i3 Z=1", "2: A=i1 B=i3 W=1 X=1 Y=1", "3: A=i0 B=i2 W=g1 X=g2 Y=g2 Z=g1",
@@ -235,7 +238,7 @@ static partial class SelfTest
         foreach (var lv in Levels.All())
         {
             int nIn = lv.Inputs.Length, nOut = lv.Outputs.Length;
-            var t = new TileBoard(lv.Cols, lv.Rows, lv.Gap, nIn, nOut, lv.Width, lv.Height);
+            var t = new TileBoard(lv.Cols, lv.Rows, lv.Gap, nIn, nOut, lv.Width, lv.Height, displayOutputs: lv.Display);
             bool terminalsFit = 2 * Math.Max(nIn, nOut) <= t.Height;
             int placed = 0;
             for (int y = 1; y < t.Height && placed < lv.MaxGates; y++)
@@ -358,6 +361,40 @@ static partial class SelfTest
             Check(fc.OutputDrivers[0].IsNone && fb.Paintable(op.X + 2, op.Y), "free terminals: removing an output unwires it and frees its cells");
             fb.Clear();
             Check(fb.PlacedTerminals(false) == 0, "free terminals: clearing the board removes them");
+        }
+
+        // sandbox displays: placed like terminals, their eight pins read whatever wire reaches them, saved by world cell
+        {
+            var db = new TileBoard(8, 8, 4, 1, 1, 40, 28, infinite: true, freeTerminals: true);
+            var dc = new Circuit(8, 8, 1, 1);
+            db.PlaceTerminal(false, 0, 10, 10);                         // input pin cell (10,10)
+            int d = db.FreeDisplaySlot();
+            Check(db.CanPlaceDisplay(d, 16, 9, 1, 1), "display: fits in free space");
+            db.PlaceDisplay(d, 16, 9);                                  // pins at (15, 10), (15, 12), ...
+            Check(!db.CanPlaceDisplay(db.FreeDisplaySlot(), 18, 12, 1, 1) && !db.Paintable(17, 15), "display: its box blocks cells and other displays");
+            Paint(db, (10, 10), (15, 10));                              // input -> segment A
+            Paint(db, (12, 10), (12, 14), (15, 14));                    // ...and C (pin 2)
+            db.Compile(dc);
+            Check(db.DisplayDrivers[d][0] == Node.Input(0) && db.DisplayDrivers[d][2] == Node.Input(0) && db.DisplayDrivers[d][1].IsNone,
+                "display: wires reach pins A and C, B is unwired");
+            var dpos = db.SerializeDisplays();
+            var db2 = new TileBoard(8, 8, 4, 1, 1, 40, 28, infinite: true, freeTerminals: true);
+            db2.LoadTerminals(db.SerializeTerminals(false), db.SerializeTerminals(true));
+            db2.LoadDisplays(dpos);
+            db2.LoadGates(db.SerializeGates(), 1, 1);
+            db2.Load(db.Serialize());
+            db2.Compile(new Circuit(8, 8, 1, 1));
+            Check(db2.IsDisplayPlaced(0) && db2.DisplayOrigin(0) == (16, 9) && db2.DisplayDrivers[0][2] == Node.Input(0), "display: position saves and reloads");
+            db.RemoveDisplay(d);
+            db.Compile(dc);
+            Check(db.PlacedDisplays == 0 && db.Paintable(17, 15), "display: removing it frees its cells");
+
+            // a puzzle display: the level's 8 outputs, pins two apart down the right edge
+            var lvd = Levels.All().First(l => l.Display);
+            var pb = new TileBoard(lvd.Cols, lvd.Rows, lvd.Gap, lvd.Inputs.Length, lvd.Outputs.Length, lvd.Width, lvd.Height, displayOutputs: true);
+            var rows = Enumerable.Range(0, 8).Select(o => pb.PinCell(new PinRef(PinKind.LevelOut, o))).ToArray();
+            Check(pb.DisplayOutputs && rows.All(r => r.X == lvd.Width - 1) && rows.Zip(rows.Skip(1)).All(p => p.Second.Y - p.First.Y == 2),
+                "display puzzle: its outputs are a column of pins two apart on the right edge");
         }
 
         // copy and paste: a gate with fixed pins, wires and a crossing come out the same somewhere else
@@ -497,7 +534,7 @@ static partial class SelfTest
         {
             if (!save.Circuits.TryGetValue(level.Id, out var dto)) { Console.WriteLine($"{level.Id,-8} (no board)"); continue; }
             var c = new Circuit(level.Cols, level.Rows, level.Inputs.Length, level.Outputs.Length);
-            var t = new TileBoard(level.Cols, level.Rows, level.Gap, level.Inputs.Length, level.Outputs.Length, level.Width, level.Height);
+            var t = new TileBoard(level.Cols, level.Rows, level.Gap, level.Inputs.Length, level.Outputs.Length, level.Width, level.Height, displayOutputs: level.Display);
             dto.ApplyTo(c);
             t.LoadGates(dto.GatePos, level.Inputs.Length, level.Outputs.Length);
             bool loaded = t.Load(dto.Tiles);

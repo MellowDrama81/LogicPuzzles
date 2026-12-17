@@ -91,7 +91,7 @@ static partial class SelfTest
 
             for (int attempt = 1; attempt <= attempts; attempt++)
             {
-                var t = new TileBoard(level.Cols, level.Rows, level.Gap, nIn, nOut, width, height);
+                var t = new TileBoard(level.Cols, level.Rows, level.Gap, nIn, nOut, width, height, displayOutputs: level.Display);
                 if (!PlaceGates(t, gates, depth, nIn, nOut, attempt == 1 ? null : rng)) continue;
 
                 var order = nets.ToList();

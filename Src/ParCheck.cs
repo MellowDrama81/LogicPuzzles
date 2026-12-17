@@ -64,7 +64,7 @@ static partial class SelfTest
         var spec = new List<string>();
         foreach (var part in found.Split("  ", StringSplitOptions.RemoveEmptyEntries))
         {
-            if (part.StartsWith('o')) { spec.Add(part); continue; }
+            if (part.StartsWith('o')) { if (!part.EndsWith("=0")) spec.Add(part); continue; }   // an unwired output reads 0
             int eq = part.IndexOf('=');
             var pins = part[(eq + 2)..^1].Split(' ').Where(p => !p.EndsWith("=-") && !p.EndsWith("=0"));
             spec.Add(part[1..eq] + ": " + string.Join(" ", pins));
@@ -141,6 +141,7 @@ static partial class SelfTest
                 return d;
             }
             var useless = new HashSet<ulong>(values);
+            if (_targets.Contains(_full)) useless.Remove(_full);   // a gate held at 1 can drive an always-on output
             foreach (var g in Reachable(values))
             {
                 if (useless.Contains(g)) continue;   // a constant, or something a wire can already carry
@@ -166,7 +167,8 @@ static partial class SelfTest
             bool done = true;
             foreach (var t in _targets)
             {
-                if (t == 0 || t == _full || s.Contains(t)) continue;
+                // an output can't be fixed: one that is always 1 needs a gate (or wire) carrying 1
+                if (t == 0 || s.Contains(t)) continue;
                 ulong res = t;
                 done = false;
                 L |= res;
@@ -269,7 +271,7 @@ static partial class SelfTest
                 for (int j = 0; j < _targets.Length; j++)
                 {
                     ulong t = _targets[j];
-                    if (t == 0 || t == _full) continue;
+                    if (t == 0) continue;
                     for (int mask = 0; mask < 1 << open.Count; mask++)
                     {
                         ulong or = 0;
@@ -290,7 +292,7 @@ static partial class SelfTest
             {
                 foreach (var g in Reachable(values))
                 {
-                    if (g == 0 || g == _full) continue;   // a fixed pin does that
+                    if (g == 0 || (g == _full && !_targets.Contains(_full))) continue;   // a fixed pin does that
                     gates.Add($"{gateName}=[{Explain(names, g)}]");
                     var r = WiredDfs(new List<Net>(open) { new(g, gateName) }, closed, gates, remaining - 1);
                     gates.RemoveAt(gates.Count - 1);
@@ -322,7 +324,6 @@ static partial class SelfTest
                 if (o == _targets.Length) return true;
                 ulong t = _targets[o];
                 if (t == 0) { res[o] = "0"; return Assign(o + 1, used); }
-                if (t == _full) { res[o] = "1"; return Assign(o + 1, used); }
                 if (chosen.TryGetValue(t, out var have)) { res[o] = have; return Assign(o + 1, used); }
                 var direct = special == t ? specialName : closed.FirstOrDefault(c => c.V == t).Name;
                 if (direct is not null)
@@ -364,7 +365,6 @@ static partial class SelfTest
                 ulong t = _targets[o];
                 string src;
                 if (t == 0) src = "0";
-                else if (t == _full) src = "1";
 
                 else src = names.First(nv => nv.V == t).Name;
                 parts.Add($"o{o}={src}");

@@ -29,6 +29,8 @@ public sealed class Level
     public bool FreeTerminals { get; init; }
     /// <summary>Sequential levels keep state between test rows (no reset), so memory matters.</summary>
     public bool Sequential { get; init; }
+    /// <summary>The level's eight outputs are the segments of an 8-segment display (a b c d e f g dp), fixed on the right edge.</summary>
+    public bool Display { get; init; }
     public List<TestRow> Tests { get; init; } = new();
 }
 
@@ -98,6 +100,13 @@ public static class Levels
         for (int i = 0; i < count; i++) b[i] = ((value >> (count - 1 - i)) & 1) != 0;
         return b;
     }
+
+    /// <summary>Segments a..g lit for each digit 0-9 (bit 6 = a ... bit 0 = g).</summary>
+    static readonly int[] Digits = [0b1111110, 0b0110000, 0b1101101, 0b1111001, 0b0110011, 0b1011011, 0b1011111, 0b1110000, 0b1111111, 0b1111011];
+
+    /// <summary>The eight display outputs (a..g, then dp) for a digit.</summary>
+    static bool[] Segments(int digit, bool dp = false) =>
+        Enumerable.Range(0, 7).Select(s => (Digits[digit] >> (6 - s) & 1) != 0).Append(dp).ToArray();
 
     static int Num(params bool[] bits)
     {
@@ -183,6 +192,14 @@ public static class Levels
             Description = "OUT is 1 when an odd number of A, B, C are 1.",
             Inputs = ["A", "B", "C"], Outputs = ["OUT"], Cols = 3, Rows = 2, Par = 2, Width = 25, Height = 17,
             Tests = Truth(3, i => [i[0] ^ i[1] ^ i[2]]),
+        },
+        new Level
+        {
+            Id = "digit", Name = "DIGIT DISPLAY",
+            Description = "B1 B0 form a 2-bit number from 0 to 3. Show it on the display.\n\nEach segment is an output: A on top, then clockwise B, C, D, E, F, and G across the middle. DP is the decimal point; keep it off.\n\nA gate with no wired inputs outputs W, so it can hold a segment on.",
+            Inputs = ["B1", "B0"], Outputs = ["A", "B", "C", "D", "E", "F", "G", "DP"], Display = true,
+            Cols = 3, Rows = 2, Par = 5, Width = 34, Height = 23,
+            Tests = Truth(2, i => Segments(Num(i[0], i[1]))),
         },
         new Level
         {

@@ -26,6 +26,8 @@ public sealed class CircuitDto
     /// </summary>
     public List<int?>? TermIn { get; set; }
     public List<int?>? TermOut { get; set; }
+    /// <summary>Sandbox 8-segment displays: box top-left world cells as [x0, y0, ...], null pairs for removed ones.</summary>
+    public List<int?>? Displays { get; set; }
     /// <summary>For an infinite board: the world cell at the top-left of <see cref="Tiles"/>, and its size.</summary>
     public int TilesX { get; set; }
     public int TilesY { get; set; }
@@ -67,13 +69,14 @@ public sealed class CircuitDto
             while (m >= 2 && pos[m - 2] < 0) m -= 2;
             pos.RemoveRange(m, pos.Count - m);
         }
-        foreach (var term in new[] { TermIn, TermOut })
+        foreach (var term in new[] { TermIn, TermOut, Displays })
         {
             if (term is null) continue;
             int m = term.Count;
             while (m >= 2 && term[m - 2] is null) m -= 2;
             term.RemoveRange(m, term.Count - m);
         }
+        if (Displays is { Count: 0 }) Displays = null;
         return this;
     }
 

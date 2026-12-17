@@ -42,6 +42,21 @@ sealed class TileBoard
     const int Free = -1;
     static int InOwner(int i) => -1000 - i;
     static int OutOwner(int o) => -1_000_000 - o;
+    static int DispOwner(int d) => -2_000_000 - d;
+
+    /// <summary>
+    /// An 8-segment display (7 segments and a decimal point): a box DispW x DispH cells with its eight pins down
+    /// its left side, two cells apart, in the order a b c d e f g dp. On a puzzle it is the level's 8 outputs
+    /// (fixed on the right edge, see <see cref="DisplayOutputs"/>); in the sandbox the player places displays.
+    /// </summary>
+    public const int DispW = 7, DispH = 17, DispPins = 8;
+    public static readonly string[] SegmentNames = ["A", "B", "C", "D", "E", "F", "G", "DP"];
+    /// <summary>The level's outputs are one display's segments: their pin cells sit two apart down the right edge.</summary>
+    public readonly bool DisplayOutputs;
+    /// <summary>Each placed display's box top-left cell in world coordinates, or null when it isn't on the board.</summary>
+    (int X, int Y)?[] _dispPos = [];
+    /// <summary>What each display pin reads after <see cref="Compile"/>: [display][segment].</summary>
+    public Node[][] DisplayDrivers { get; private set; } = [];
     /// <summary>On an infinite board terminals sit on the grid: their box covers this many cells beside the pin.</summary>
     public const int TermCells = 5;
     /// <summary>An infinite board never grows beyond this many cells on a side.</summary>
@@ -102,9 +117,10 @@ sealed class TileBoard
     /// </param>
     /// <param name="freeTerminals">Terminals start off the board and the player places them (infinite boards only).</param>
     public TileBoard(int cols, int rows, int gap, int inputs, int outputs, int width = 0, int height = 0, bool infinite = false,
-        bool freeTerminals = false)
+        bool freeTerminals = false, bool displayOutputs = false)
     {
         FreeTerminals = freeTerminals && infinite;
+        DisplayOutputs = displayOutputs && outputs == DispPins && !infinite;
         Cols = cols;
         Rows = rows;
         Gap = gap;
@@ -118,7 +134,7 @@ sealed class TileBoard
         _inPos = new (int X, int Y)?[inputs];
         _outPos = new (int X, int Y)?[outputs];
         var inRows = TerminalRows(inputs, h);
-        var outRows = TerminalRows(outputs, h);
+        var outRows = DisplayOutputs ? DisplayRows(h) : TerminalRows(outputs, h);
         _defaultIn = Enumerable.Range(0, inputs).Select(i => (0, inRows[i])).ToArray();
         _defaultOut = Enumerable.Range(0, outputs).Select(o => (w - 1, outRows[o])).ToArray();
         if (!FreeTerminals)
@@ -238,6 +254,81 @@ sealed class TileBoard
         RebuildOwners();
     }
 
+    // ------------------------------------------------------------------ displays (free placement)
+
+    public int DisplaySlots => _dispPos.Length;
+    public int PlacedDisplays => _dispPos.Count(p => p is not null);
+    public bool IsDisplayPlaced(int d) => d < _dispPos.Length && _dispPos[d] is not null;
+
+    /// <summary>A free display slot, adding one if they are all on the board.</summary>
+    public int FreeDisplaySlot()
+    {
+        int d = Array.FindIndex(_dispPos, p => p is null);
+        if (d >= 0) return d;
+        Array.Resize(ref _dispPos, _dispPos.Length + 1);
+        return _dispPos.Length - 1;
+    }
+
+    /// <summary>Display d's box top-left in array coordinates (check <see cref="IsDisplayPlaced"/> first).</summary>
+    public (int X, int Y) DisplayOrigin(int d) => (_dispPos[d]!.Value.X - OX, _dispPos[d]!.Value.Y - OY);
+
+    /// <summary>
+    /// Whether display d can have its box's top-left at array cell (x,y): the box and its pin column must be on the
+    /// board, the box clear of gates, terminals, other displays and every pin cell, and its pin cells free.
+    /// Wires under the box are cleared when it is placed.
+    /// </summary>
+    public bool CanPlaceDisplay(int d, int x, int y, int inputs, int outputs)
+    {
+        if (!FreeTerminals) return false;
+        int self = DispOwner(d);
+        var pins = new HashSet<int>();
+        foreach (var p in AllPins(inputs, outputs))
+        {
+            if (p.Kind == PinKind.DisplayIn && p.Index == d) continue;
+            var (qx, qy, _) = PinCell(p);
+            if (InBounds(qx, qy)) pins.Add(Index(qx, qy));
+        }
+        bool Open(int cx, int cy) => InBounds(cx, cy) && !pins.Contains(Index(cx, cy)) &&
+                                     (_owner[Index(cx, cy)] == Free || _owner[Index(cx, cy)] == self);
+        for (int j = 0; j < DispH; j++)
+            for (int i = 0; i < DispW; i++)
+                if (!Open(x + i, y + j)) return false;
+        for (int k = 0; k < DispPins; k++)
+            if (!Open(x - 1, y + 1 + 2 * k)) return false;
+        return true;
+    }
+
+    /// <summary>Puts display d's box at array cell (x,y), clearing wire cells under it.</summary>
+    public void PlaceDisplay(int d, int x, int y)
+    {
+        if (d >= _dispPos.Length) Array.Resize(ref _dispPos, d + 1);
+        _dispPos[d] = (x + OX, y + OY);
+        RebuildOwners();
+        for (int j = 0; j < DispH; j++)
+            for (int i = 0; i < DispW; i++)
+                if (InBounds(x + i, y + j)) Cell[Index(x + i, y + j)] = Empty;
+    }
+
+    public void RemoveDisplay(int d)
+    {
+        if (d < _dispPos.Length) _dispPos[d] = null;
+        RebuildOwners();
+    }
+
+    /// <summary>Display boxes' top-left cells in world coordinates as [x0, y0, ...], null pairs for displays off the board.</summary>
+    public List<int?> SerializeDisplays() =>
+        _dispPos.SelectMany(p => p is { } q ? new int?[] { q.X, q.Y } : new int?[] { null, null }).ToList();
+
+    /// <summary>Restores display positions (call after gates and terminals, before cells).</summary>
+    public void LoadDisplays(List<int?>? data)
+    {
+        if (!FreeTerminals) return;
+        _dispPos = new (int X, int Y)?[(data?.Count ?? 0) / 2];
+        for (int d = 0; d < _dispPos.Length; d++)
+            if (data![2 * d] is { } x && data[2 * d + 1] is { } y) _dispPos[d] = (x, y);
+        RebuildOwners();
+    }
+
     /// <summary>Terminal pin cells in world coordinates as [x0, y0, x1, y1, ...], null pairs for terminals off the board.</summary>
     public List<int?> SerializeTerminals(bool output) =>
         (output ? _outPos : _inPos).SelectMany(p => p is { } q ? new int?[] { q.X, q.Y } : new int?[] { null, null }).ToList();
@@ -322,6 +413,8 @@ sealed class TileBoard
                 if (_inPos[i] is { } p) BlockRect(TerminalBox(false, p.X - OX, p.Y - OY), InOwner(i));
             for (int o = 0; o < _outPos.Length; o++)
                 if (_outPos[o] is { } p) BlockRect(TerminalBox(true, p.X - OX, p.Y - OY), OutOwner(o));
+            for (int d = 0; d < _dispPos.Length; d++)
+                if (_dispPos[d] is { } p) BlockRect((p.X - OX, p.Y - OY, DispW, DispH), DispOwner(d));
         }
         for (int g = 0; g < GatePos.Length; g++)
         {
@@ -338,6 +431,13 @@ sealed class TileBoard
         for (int y = r.Y; y < r.Y + r.H; y++)
             for (int x = r.X; x < r.X + r.W; x++)
                 if (InBounds(x, y)) _owner[Index(x, y)] = owner;
+    }
+
+    /// <summary>A puzzle display's pin rows: two apart, centred on the board's height.</summary>
+    static int[] DisplayRows(int height)
+    {
+        int start = Math.Max(0, (height - (2 * DispPins - 1)) / 2);
+        return Enumerable.Range(0, DispPins).Select(k => Math.Min(start + 2 * k, height - 1)).ToArray();
     }
 
     internal static int[] TerminalRows(int count, int height)
@@ -611,6 +711,8 @@ sealed class TileBoard
                 return p.Index < _inPos.Length && _inPos[p.Index] is { } i ? (i.X - OX, i.Y - OY, W) : (-1, -1, (byte)0);
             case PinKind.LevelOut:
                 return p.Index < _outPos.Length && _outPos[p.Index] is { } o ? (o.X - OX, o.Y - OY, E) : (-1, -1, (byte)0);
+            case PinKind.DisplayIn:
+                return p.Index < _dispPos.Length && _dispPos[p.Index] is { } dp ? (dp.X - OX - 1, dp.Y - OY + 1 + 2 * p.Pin, E) : (-1, -1, (byte)0);
             default: return (-1, -1, 0);
         }
     }
@@ -627,6 +729,9 @@ sealed class TileBoard
             if (IsTerminalPlaced(false, i)) yield return new PinRef(PinKind.LevelIn, i);
         for (int o = 0; o < outputs; o++)
             if (IsTerminalPlaced(true, o)) yield return new PinRef(PinKind.LevelOut, o);
+        for (int d = 0; d < _dispPos.Length; d++)
+            if (_dispPos[d] is not null)
+                for (int k = 0; k < DispPins; k++) yield return new PinRef(PinKind.DisplayIn, d, k);
     }
 
     /// <summary>Sides of cell (x,y) whose neighbour is conductive.</summary>
@@ -658,6 +763,7 @@ sealed class TileBoard
         {
             Array.Fill(_inPos, null);
             Array.Fill(_outPos, null);
+            _dispPos = [];
             UpdateTerminalRows();
         }
         RebuildOwners();
@@ -751,6 +857,8 @@ sealed class TileBoard
                 c.Gates[g].Drivers[p] = DriverFor(new PinRef(PinKind.GateIn, g, p));
         for (int o = 0; o < c.OutputDrivers.Length; o++)
             c.OutputDrivers[o] = DriverFor(new PinRef(PinKind.LevelOut, o));
+        DisplayDrivers = Enumerable.Range(0, _dispPos.Length)
+            .Select(d => Enumerable.Range(0, DispPins).Select(k => DriverFor(new PinRef(PinKind.DisplayIn, d, k))).ToArray()).ToArray();
 
         c.SetActive(Enumerable.Range(0, c.Gates.Length).Where(g => g < GatePos.Length && IsPlaced(g)));
         return orNets.Count;
@@ -795,6 +903,8 @@ sealed class TileBoard
             if (p is { } q) Add(q.X - OX, q.Y - OY - 1, q.X - OX + termW, q.Y - OY + 1);
         foreach (var (gx, gy) in GatePos)
             if (gx >= 0) Add(gx - 1, gy - 1, gx + Body, gy + Body);
+        foreach (var p in _dispPos)
+            if (p is { } q) Add(q.X - OX - 1, q.Y - OY, q.X - OX + DispW - 1, q.Y - OY + DispH - 1);
         for (int y = 0; y < Height; y++)
             for (int x = 0; x < Width; x++)
                 if (Cell[y * Width + x] != Empty) Add(x, y, x, y);
