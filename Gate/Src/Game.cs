@@ -1369,12 +1369,12 @@ public sealed class Game
     void PaintTo((int X, int Y) target)
     {
         bool changed = false;
+        Span<byte> options = stackalloc byte[2];   // the directions to try from each cell, best first (refilled every step)
         for (int guard = 0; guard < 500 && _cur != target; guard++)
         {
             int dx = target.X - _cur.X, dy = target.Y - _cur.Y;
             byte horizontal = dx > 0 ? TileBoard.E : TileBoard.W;
             byte vertical = dy > 0 ? TileBoard.S : TileBoard.N;
-            Span<byte> options = stackalloc byte[2];
             int count = 0;
             if (Math.Abs(dx) >= Math.Abs(dy)) { options[count++] = horizontal; if (dy != 0) options[count++] = vertical; }
             else { options[count++] = vertical; if (dx != 0) options[count++] = horizontal; }
