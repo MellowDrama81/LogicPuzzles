@@ -68,6 +68,7 @@ Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 | Remove a gate | Right-click it, or drag it back onto ADD GATE |
 | Displays (sandbox) | Drag from ADD DISPLAY onto the grid; drag a display to move it; right-click it (or drop it on the palette) to remove it |
 | Clocks (sandbox) | Drag from ADD CLOCK onto the grid. A clock is an input that sets itself: off for half its period, then on, counting steps from the last reset (RESET or `R` restarts it). The number on it is its period in steps (2 to 128, 32 to start with): click it to double the period, Shift+click to halve it. Move and remove it like an input. A sequence run treats a clock as a plain input: each row holds the value set in its column |
+| Push buttons (sandbox) | Drag from ADD BUTTON onto the grid. A button is an input that is 1 only while you hold the mouse down on it (its box or its pin) and 0 again when you let go; dragging from it moves it or paints a wire instead. Move and remove it like an input. A sequence run treats a button as a plain input |
 | ROMs and screens (sandbox) | Drag from ROM / SCREEN onto the grid; drag to move (a ROM by its border); click or drag over a ROM's bits to set them; `[` `]` width, `-` `=` height while hovering; right-click to remove |
 | Packaged chips (sandbox) | Shift+drag over a circuit and its terminals, then Ctrl+P and a name; `K` or CHIPS lists them, click one to place it; drag a chip to move it, right-click to remove it |
 | Run tests | `T` / Enter |

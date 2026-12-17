@@ -119,6 +119,11 @@ public sealed class Game
     readonly List<int> _clock = new();
     RectF _paletteClock;                     // ADD CLOCK
     bool _pressPalClock, _dragClock;
+    // sandbox push buttons: input terminals that are 1 only while the mouse holds them down
+    readonly HashSet<int> _button = new();   // input slots that are buttons
+    RectF _paletteButton;                    // ADD BUTTON
+    bool _pressPalButton, _dragButton;
+    int _held = -1;                          // the button the mouse is holding down
     (bool Out, int I)? _pressTerm;           // terminal box under the press
     int _dragTerm = -1;                      // terminal being moved (-1 = a new one)
     (int X, int Y) _termGrab;                // pin cell minus the cell under the mouse
@@ -265,6 +270,8 @@ public sealed class Game
         // every board is infinite: it starts at the level's size and grows as the view pans around
         _tiles = new TileBoard(lv.Cols, lv.Rows, lv.Gap, lv.Inputs.Length, lv.Outputs.Length, lv.Width, lv.Height, infinite: true, lv.FreeTerminals, lv.Display, lv.Blocks);
         _clock.Clear();
+        _button.Clear();
+        _held = -1;
         if (_save.Circuits.TryGetValue(lv.Id, out var dto))
         {
             EnsureSlotsFor(dto);
@@ -303,6 +310,7 @@ public sealed class Game
             dto.Displays = _tiles.SerializeDisplays();
             int nc = _clock.FindLastIndex(c => c > 0) + 1;
             dto.Clocks = nc > 0 ? _clock.Take(nc).ToList() : null;
+            dto.Buttons = _button.Count > 0 ? _button.Order().ToList() : null;
         }
         if (_tiles.Infinite)
         {
@@ -379,6 +387,23 @@ public sealed class Game
         _clock[i] = rate + 1;
     }
 
+    bool IsButton(int i) => _button.Contains(i);
+
+    /// <summary>The mouse presses button i: its input is 1 until <see cref="ReleaseButton"/>.</summary>
+    void HoldButton(int i)
+    {
+        _held = i;
+        _c.Inputs[i] = true;
+        _selectedRow = -1;
+    }
+
+    void ReleaseButton()
+    {
+        if (_held < 0) return;
+        if (_held < _c.Inputs.Length) _c.Inputs[_held] = false;
+        _held = -1;
+    }
+
     /// <summary>Steps the circuit n times. Before each step, every clock sets its input from the step count.</summary>
     void StepSim(int n)
     {
@@ -406,6 +431,9 @@ public sealed class Game
             _tiles.LoadDisplays(dto.Displays);
             _clock.Clear();
             if (dto.Clocks is { } clocks) _clock.AddRange(clocks.Select(c => Math.Clamp(c, 0, ClockRate.Count)));
+            _button.Clear();
+            _held = -1;
+            if (dto.Buttons is { } buttons) _button.UnionWith(buttons.Where(i => i >= 0 && i < _c.Inputs.Length && ClockOf(i) < 0));
         }
         _tiles.LoadBlocks(dto.Blocks);
         _tiles.LoadChips(dto.Chips);
@@ -721,7 +749,7 @@ public sealed class Game
         if (_fitPending && _W > 0) RecenterCamera();
         _side = new RectF(_W - SideW, TopH, SideW, _H - TopH - BottomH);
         _palette = new RectF(_board.X + 14, _board.Y + 10, 190, PaletteH - 16);
-        _paletteIn = _paletteOut = _paletteDisp = _paletteRom = _paletteScreen = _paletteClock = default;
+        _paletteIn = _paletteOut = _paletteDisp = _paletteRom = _paletteScreen = _paletteClock = _paletteButton = default;
         _bpButton = new RectF(_board.Right - 14 - 180, _palette.Y, 180, _palette.H);
         _chipButton = _inSandbox ? new RectF(_bpButton.X, _bpButton.Bottom + 8, _bpButton.W, _palette.H) : default;
         if (Level.FreeTerminals)
@@ -743,6 +771,7 @@ public sealed class Game
             _paletteIn = Next(W("ADD INPUT"));
             _paletteOut = Next(W("ADD OUTPUT"));
             _paletteClock = Next(W("ADD CLOCK"));
+            _paletteButton = Next(W("ADD BUTTON"));
             _paletteDisp = Next(W("ADD DISPLAY"));
             _paletteRom = Next(WB("ROM"));
             _paletteScreen = Next(WB("SCREEN"));
@@ -1131,6 +1160,7 @@ public sealed class Game
             _pressPalIn = _paletteIn.Contains(_mouse);
             _pressPalOut = _paletteOut.Contains(_mouse);
             _pressPalClock = _paletteClock.Contains(_mouse);
+            _pressPalButton = _paletteButton.Contains(_mouse);
             _pressGate = _press.Kind == PinKind.None ? GateAt(_mouse) : -1;
             _pressTerm = _press.Kind == PinKind.None ? TerminalAt(_mouse) : null;
             _pressPalDisp = _paletteDisp.Contains(_mouse);
@@ -1141,6 +1171,9 @@ public sealed class Game
             _pressChip = _press.Kind == PinKind.None ? ChipAt(_mouse) : -1;
             _leftDown = true;
             _painting = _gateDragging = _termDragging = _dispDragging = _blockDragging = _chipDragging = false;
+            // a push button is 1 from the moment it is pressed until the mouse lets go (or starts dragging)
+            if (_press.Kind == PinKind.LevelIn && IsButton(_press.Index)) HoldButton(_press.Index);
+            else if (_pressTerm is { Out: false } held && IsButton(held.I)) HoldButton(held.I);
         }
         else if (_onMenu) return;
         else if (button == MouseButton.Middle)
@@ -1255,11 +1288,12 @@ public sealed class Game
         }
         if (_leftDown && !_painting && !_gateDragging && !_termDragging && !_dispDragging && !_blockDragging && !_chipDragging && Vector2.Distance(_mouse, _pressPos) > 4)
         {
+            ReleaseButton();   // dragging from a button moves it or paints from it: it lets go
             if (_pressChip >= 0) BeginChipDrag(); else
             if (_pressPalette || _pressGate >= 0) BeginGateDrag();
             else if (_pressPalDisp || _pressDisp >= 0) BeginDispDrag();
             else if (_pressPalRom || _pressPalScreen || _pressBlock >= 0) BeginBlockDrag();
-            else if (_pressPalIn || _pressPalOut || _pressPalClock || _pressTerm is not null) BeginTermDrag();
+            else if (_pressPalIn || _pressPalOut || _pressPalClock || _pressPalButton || _pressTerm is not null) BeginTermDrag();
             else BeginPaint();
         }
         if (_painting) PaintTo(TileAt(_mouse));
@@ -1438,6 +1472,7 @@ public sealed class Game
         {
             _dragOut = _pressPalOut;
             _dragClock = _pressPalClock;   // a clock is an input terminal that sets itself
+            _dragButton = _pressPalButton; // and a button one that is 1 while held
             _dragTerm = -1;
             if (_tiles.FreeTerminalSlot(_dragOut) < 0)
                 GrowTerminals(_dragOut ? _c.Inputs.Length : Math.Max(4, _c.Inputs.Length * 2),
@@ -1458,7 +1493,7 @@ public sealed class Game
         return (pin, ok);
     }
 
-    bool OverPalette(Vector2 m) => _palette.Contains(m) || _paletteIn.Contains(m) || _paletteOut.Contains(m) || _paletteClock.Contains(m) || _paletteDisp.Contains(m) ||
+    bool OverPalette(Vector2 m) => _palette.Contains(m) || _paletteIn.Contains(m) || _paletteOut.Contains(m) || _paletteClock.Contains(m) || _paletteButton.Contains(m) || _paletteDisp.Contains(m) ||
                                    _paletteRom.Contains(m) || _paletteScreen.Contains(m);
 
     void DropTerm()
@@ -1484,9 +1519,10 @@ public sealed class Game
         _tiles.PlaceTerminal(_dragOut, i, pin.X, pin.Y);
         if (_dragTerm < 0 && !_dragOut)
         {
-            // a new input from ADD INPUT or ADD CLOCK: its slot may have been a clock before
+            // a new input from ADD INPUT, ADD CLOCK or ADD BUTTON: its slot may have been a clock or button before
             if (_dragClock) SetClock(i, ClockRate.Default);
             else if (ClockOf(i) >= 0) _clock[i] = 0;
+            if (_dragButton) _button.Add(i); else _button.Remove(i);
             _c.Inputs[i] = false;
         }
         Changed();
@@ -1724,6 +1760,8 @@ public sealed class Game
         if (output) return;
         _c.Inputs[i] = false;
         if (i < _clock.Count) _clock[i] = 0;
+        _button.Remove(i);
+        if (_held == i) _held = -1;
     }
 
     /// <summary>A click on a clock: slower, or faster with Shift, wrapping round.</summary>
@@ -1786,6 +1824,7 @@ public sealed class Game
             FinishResize();
             return;
         }
+        if (button == MouseButton.Left) ReleaseButton();
         if (button != MouseButton.Left || !_leftDown) return;
         _leftDown = false;
 
@@ -1828,6 +1867,7 @@ public sealed class Game
             fixedPins[_press.Pin] = !fixedPins[_press.Pin];
             Changed();
         }
+        else if ((_press.Kind == PinKind.LevelIn && IsButton(_press.Index)) || (_pressTerm is { Out: false } pressed && IsButton(pressed.I))) { }   // let go above
         else if (_press.Kind == PinKind.LevelIn && ClockOf(_press.Index) >= 0) CycleClock(_press.Index);
         else if (_pressTerm is { Out: false } clock && ClockOf(clock.I) >= 0) CycleClock(clock.I);
         else if (_press.Kind == PinKind.LevelIn)
@@ -2088,6 +2128,7 @@ public sealed class Game
             DrawTermPalette(_paletteIn, false);
             DrawTermPalette(_paletteOut, true);
             DrawClockPalette(_paletteClock);
+            DrawButtonPalette(_paletteButton);
             DrawDisplayPalette(_paletteDisp);
             DrawBlockPalette(_paletteRom, BlockKind.Rom);
             DrawBlockPalette(_paletteScreen, BlockKind.Screen);
@@ -2130,7 +2171,7 @@ public sealed class Game
             return;
         }
         _b.Text(output ? "ADD OUTPUT" : "ADD INPUT", tx, r.Y + 7, 2, Theme.Text);
-        int placed = _tiles.PlacedTerminals(output) - (output ? 0 : PlacedClocks());   // clocks have their own count
+        int placed = _tiles.PlacedTerminals(output) - (output ? 0 : PlacedClocks() + PlacedButtons());   // clocks and buttons have their own counts
         _b.Text($"{placed} PLACED", tx, r.Y + r.H - 17, 2, Theme.Dim2);
     }
 
@@ -2172,6 +2213,33 @@ public sealed class Game
         }
         _b.Text("ADD CLOCK", tx, r.Y + 7, 2, Theme.Text);
         _b.Text($"{PlacedClocks()} PLACED", tx, r.Y + r.H - 17, 2, Theme.Dim2);
+    }
+
+    int PlacedButtons() => _button.Count(i => i < _c.Inputs.Length && _tiles.IsTerminalPlaced(false, i));
+
+    /// <summary>ADD BUTTON: drag from it to place a push button, an input that is 1 only while the mouse holds it.</summary>
+    void DrawButtonPalette(RectF r)
+    {
+        bool hover = r.Contains(_mouse) && !Overlay && !_painting;
+        bool dropRemoves = hover && ((_termDragging && _dragTerm >= 0) || (_gateDragging && _dragGate >= 0));
+        _b.RoundRect(r.X, r.Y, r.W, r.H, 6, dropRemoves ? Theme.Fail.WithAlpha(0.25f) : hover ? Theme.ButtonHi : Theme.Panel);
+        _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 6, 1.5f, dropRemoves ? Theme.Fail : Theme.PanelEdge);
+
+        // a little terminal box with a round button in it and its pin on the right
+        float bw = 26, bh = 16, ix = r.X + 10, iy = r.Y + (r.H - bh) / 2;
+        _b.RoundRect(ix, iy, bw, bh, 3, Theme.Panel);
+        _b.RoundRectOutline(ix, iy, bw, bh, 3, 1.5f, Theme.Accent);
+        _b.Circle(ix + bw / 2, iy + bh / 2, 4.5f, Theme.Accent);
+        _b.Circle(ix + bw, iy + bh / 2, 2.5f, Theme.PinOff);
+
+        float tx = ix + bw + 10;
+        if (dropRemoves)
+        {
+            _b.Text("REMOVE", tx, r.Y + r.H / 2 - 7, 2, Theme.Fail);
+            return;
+        }
+        _b.Text("ADD BUTTON", tx, r.Y + 7, 2, Theme.Text);
+        _b.Text($"{PlacedButtons()} PLACED", tx, r.Y + r.H - 17, 2, Theme.Dim2);
     }
 
     /// <summary>ADD DISPLAY: drag from it to place an 8-segment display; drop a display on it to remove it.</summary>
@@ -2611,6 +2679,14 @@ public sealed class Game
             return;
         }
         _b.Text(InName(i), r.X + 5 * _ts, r.Center.Y - 3.5f * _ts, _ts, Theme.Accent);
+        if (IsButton(i))
+        {
+            // a push button in place of the value: a round cap, lit and slightly smaller while it's held down
+            float cr = 4.5f * _ts, cx = r.Right - 11 * _ts, cy = r.Center.Y;
+            _b.Circle(cx, cy, cr + MathF.Max(1, 0.6f * _ts), on ? Theme.On : Theme.PanelEdge);
+            _b.Circle(cx, cy, on ? cr * 0.85f : cr, on ? Theme.On : Theme.ButtonHi);
+            return;
+        }
         string v = on ? "1" : "0";
         _b.Text(v, r.Right - 13 * _ts, r.Center.Y - 3.5f * _ts, _ts, on ? Theme.On : Theme.Dim);
     }
@@ -2928,6 +3004,8 @@ public sealed class Game
             return "Drag a pixel screen onto the grid: while WE is 1 it sets the pixel at the address to D. It can't be read back. Mouse wheel sets the height, Shift+wheel the width (or [ ] - =).";
         if (_paletteDisp.Contains(_mouse))
             return "Drag an 8-segment display onto the grid. Its pins A B C D E F G DP are along the bottom, so displays can stand side by side. Right-click one to remove it.";
+        if (_paletteButton.Contains(_mouse))
+            return "Drag a push button onto the grid: an input that is 1 only while you hold the mouse down on it. Right-click one to remove it.";
         if (_paletteIn.Contains(_mouse) || _paletteOut.Contains(_mouse))
             return "Drag an input or output onto the grid. Right-click one to remove it.";
         if (_palette.Contains(_mouse))
@@ -2945,7 +3023,9 @@ public sealed class Game
             case PinKind.GateOut:
                 return "Gate output. Drag from here to paint a wire. Right-click disconnects.";
             case PinKind.LevelIn:
-                return ClockOf(p.Index) >= 0
+                return IsButton(p.Index)
+                    ? $"Button {InName(p.Index)} = {(_c.Inputs[p.Index] ? 1 : 0)}. Hold the mouse down on it for 1. Drag to paint a wire."
+                    : ClockOf(p.Index) >= 0
                     ? ClockHover(p.Index) + " Drag to paint a wire."
                     : $"Input {InName(p.Index)} = {(_c.Inputs[p.Index] ? 1 : 0)}. Click to toggle, drag to paint a wire.";
             case PinKind.LevelOut:
@@ -2974,6 +3054,8 @@ public sealed class Game
         if (TerminalAt(_mouse) is { } term)
             return term.Out
                 ? $"Output {OutName(term.I)} = {(_c.OutputValue(term.I) ? 1 : 0)}. Drag to move it, right-click to remove it."
+                : IsButton(term.I)
+                    ? $"Button {InName(term.I)} = {(_c.Inputs[term.I] ? 1 : 0)}. Hold the mouse down on it for 1, let go for 0. Drag to move, right-click to remove."
                 : ClockOf(term.I) >= 0
                     ? ClockHover(term.I) + " Drag to move, right-click to remove."
                     : $"Input {InName(term.I)} = {(_c.Inputs[term.I] ? 1 : 0)}. Click to toggle, drag to move, right-click to remove.";

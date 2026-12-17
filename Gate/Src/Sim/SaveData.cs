@@ -77,6 +77,8 @@ public sealed class CircuitDto
     /// which sets itself. Null when there are none.
     /// </summary>
     public List<int>? Clocks { get; set; }
+    /// <summary>Sandbox push buttons: the input slots that are buttons (1 only while the mouse holds them down). Null when there are none.</summary>
+    public List<int>? Buttons { get; set; }
     public static CircuitDto From(Circuit c)
     {
         var dto = new CircuitDto { Cols = c.Cols, Rows = c.Rows, Drivers = new(), Outputs = new() };

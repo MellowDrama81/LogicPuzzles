@@ -463,6 +463,10 @@ static partial class SelfTest
             var back = System.Text.Json.JsonSerializer.Deserialize<CircuitDto>(json);
             Check(wave == "00110011" && ClockRate.Period(1) == 4 && back?.Clocks is [0, var r] && r == 1 + ClockRate.Default,
                 "clock: half period 2 runs 00110011, and a save keeps which inputs are clocks");
+            var bjson = System.Text.Json.JsonSerializer.Serialize(new CircuitDto { Buttons = [1, 3] });
+            Check(System.Text.Json.JsonSerializer.Deserialize<CircuitDto>(bjson)?.Buttons is [1, 3] &&
+                  System.Text.Json.JsonSerializer.Deserialize<CircuitDto>(json)?.Buttons is null,
+                "button: a save keeps which inputs are push buttons, and older saves have none");
         }
 
         // copy and paste: a gate with fixed pins, wires and a crossing come out the same somewhere else
