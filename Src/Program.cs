@@ -10,6 +10,9 @@ if (args.Contains("--selftest"))
 if (args.Contains("--routes"))
     return SelfTest.RouteTest(show: true, only: args.SkipWhile(a => a != "--routes").Skip(1).FirstOrDefault(),
         attempts: int.TryParse(args.SkipWhile(a => a != "--routes").Skip(2).FirstOrDefault(), out int n) ? n : 3000);
+if (args.Contains("--pars"))
+    return SelfTest.ParCheck(args.SkipWhile(a => a != "--pars").Skip(1).FirstOrDefault(),
+        int.TryParse(args.SkipWhile(a => a != "--pars").Skip(2).FirstOrDefault(), out int secs) ? secs : 120);
 if (args.Contains("--seed-solutions"))
     return SelfTest.SeedSolutions(args.SkipWhile(a => a != "--seed-solutions").Skip(1).FirstOrDefault());
 
@@ -57,7 +60,8 @@ static partial class SelfTest
         ["full"] = ["0: A=i2 W=1", "1: A=i0 B=i1 W=i2 X=g0 Y=g0 Z=i2", "2: A=i0 B=i1 X=i2 Y=i2 Z=1", "o0=g1", "o1=g2"],
         ["mux4"] = ["0: A=i0 B=i1 W=i2 X=i3 Y=i4 Z=i5", "o0=g0"],
         ["par4"] = ["0: A=i0 B=i1 X=1 Y=1", "1: A=i3 W=1", "2: A=g0 B=i2 W=i3 X=g1 Y=g1 Z=i3", "o0=g2"],
-        ["cmp"] = ["0: A=i1 B=i3 Y=1", "1: A=i0 B=i2 W=g0 Y=1 Z=g0", "2: A=i1 B=i3 W=1 Z=1", "3: A=i0 B=i2 W=g2 Z=g2", "o0=g1", "o1=g3"],
+        // g0 = A1 XNOR B1 (high bits equal), shared by both outputs; found by --pars
+        ["cmp"] = ["0: A=i0 B=i2 W=1 Z=1", "1: A=g0 B=i3 W=i0 X=i0 Y=i1", "2: A=i1 B=i3 W=g0 Z=g0", "o0=g1", "o1=g2"],
         ["add2"] = ["0: A=i1 B=i3 X=1 Y=1", "1: A=i1 B=i3 Z=1", "2: A=i1 B=i3 W=1 X=1 Y=1", "3: A=i0 B=i2 W=g1 X=g2 Y=g2 Z=g1",
                     "4: A=i0 B=i2 X=g1 Y=g1 Z=1", "o0=g4", "o1=g3", "o2=g0"],
         ["latch"] = ["0: A=i1 W=g0 Y=i0", "o0=g0"],
@@ -120,7 +124,7 @@ static partial class SelfTest
 
     /// <summary>
     /// Checks cell wiring: an AND gate whose two input wires cross twice. With crossing cells the inputs stay
-    /// separate; with plain conductive cells there they short together.
+    /// separate; with plain conductive cells there they join into one wired-OR net, so the gate sees A OR B on both.
     /// </summary>
     public static int TileTest()
     {
@@ -206,8 +210,17 @@ static partial class SelfTest
             }
             else
             {
-                Check(shorts == 1, $"plain cells: inputs shorted ({shorts} short)");
-                Check(c.Gates[0].Drivers[GateCell.A].IsNone && c.Gates[0].Drivers[GateCell.B].IsNone, "plain cells: shorted pins undriven");
+                var a = c.Gates[0].Drivers[GateCell.A];
+                Check(shorts == 1 && a.Kind == NodeKind.Or && c.Gates[0].Drivers[GateCell.B] == a, $"plain cells: inputs join into a wired-OR ({shorts} net)");
+                bool orOk = true;
+                foreach (var (i0, i1) in new[] { (false, false), (false, true), (true, false), (true, true) })
+                {
+                    c.ResetState();
+                    c.Inputs[0] = i0; c.Inputs[1] = i1;
+                    c.Settle(Verifier.MaxSettleSteps);
+                    if (c.Value(a) != (i0 | i1) || c.OutputValue(0) != (i0 | i1)) orOk = false;
+                }
+                Check(orOk && failures > 0, "plain cells: the joined wire carries I0 OR I1, so the AND gate outputs OR and fails");
             }
         }
         // every level's board must have room for its terminals and at least its par number of gates

@@ -1,14 +1,18 @@
 namespace Gate.Sim;
 
-public enum NodeKind : byte { None, LevelInput, Gate }
+public enum NodeKind : byte { None, LevelInput, Gate, Or }
 
-/// <summary>A signal source: either one of the level's input terminals or a gate's output.</summary>
+/// <summary>
+/// A signal source: one of the level's input terminals, a gate's output, or a wired-OR net (a wire fed by several
+/// sources, which is on when any of them is; see <see cref="Circuit.OrNets"/>).
+/// </summary>
 public readonly record struct Node(NodeKind Kind, int Index)
 {
     public static readonly Node None = default;
     public bool IsNone => Kind == NodeKind.None;
     public static Node Gate(int i) => new(NodeKind.Gate, i);
     public static Node Input(int i) => new(NodeKind.LevelInput, i);
+    public static Node Or(int i) => new(NodeKind.Or, i);
 }
 
 /// <summary>
@@ -40,7 +44,13 @@ public sealed class Circuit
     public bool[] Inputs { get; private set; }
     public Node[] OutputDrivers { get; private set; }
     bool[] _next;
-
+    /// <summary>
+    /// Wired-OR nets: wires fed by several sources (gate outputs and level inputs). A pin on one reads the OR of
+    /// them, with no delay of its own. Set by the board when it works out the wiring.
+    /// </summary>
+    public IReadOnlyList<Node[]> OrNets => _orNets;
+    Node[][] _orNets = [];
+    public void SetOrNets(IEnumerable<Node[]> nets) => _orNets = nets.ToArray();
     /// <summary>
     /// Indices of the gates that take part in the simulation. Every gate by default; a board where gates are
     /// placed sets it to just the placed ones (<see cref="SetActive"/>), so idle slots cost nothing.
@@ -94,8 +104,16 @@ public sealed class Circuit
     {
         NodeKind.LevelInput => Inputs[n.Index],
         NodeKind.Gate => Gates[n.Index].Output,
+        NodeKind.Or => OrValue(n.Index),
         _ => false,
     };
+
+    bool OrValue(int net)
+    {
+        foreach (var d in _orNets[net])
+            if (Value(d)) return true;
+        return false;
+    }
 
     public bool PinValue(int gate, int pin)
     {
@@ -155,11 +173,15 @@ public sealed class Circuit
         }
         Array.Copy(Inputs, c.Inputs, Inputs.Length);
         Array.Copy(OutputDrivers, c.OutputDrivers, OutputDrivers.Length);
+        c._orNets = _orNets;   // never changed in place, only replaced
         return c;
     }
 
     public bool HasFanout(Node n)
     {
+        // feeding a wired-OR net counts if the net goes somewhere
+        for (int k = 0; k < _orNets.Length; k++)
+            if (Array.IndexOf(_orNets[k], n) >= 0 && HasFanout(Node.Or(k))) return true;
         foreach (int i in _active)
             foreach (var d in Gates[i].Drivers)
                 if (d == n) return true;
@@ -212,5 +234,6 @@ public sealed class Circuit
             g.Output = false;
         }
         Array.Clear(OutputDrivers);
+        _orNets = [];
     }
 }

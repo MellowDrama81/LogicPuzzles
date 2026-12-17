@@ -187,7 +187,7 @@ public static class Levels
         new Level
         {
             Id = "full", Name = "FULL ADDER",
-            Description = "Add three bits A + B + CIN. SUM is the low bit, COUT the high bit.",
+            Description = "Add three bits A + B + CIN. SUM is the low bit, COUT the high bit.\n\nTip: a wire fed by more than one output carries their OR (wired-OR).",
             Inputs = ["A", "B", "CIN"], Outputs = ["SUM", "COUT"], Cols = 3, Rows = 3, Par = 3, Width = 24, Height = 16,
             Tests = Truth(3, i =>
             {
@@ -213,7 +213,7 @@ public static class Levels
         {
             Id = "cmp", Name = "COMPARATOR",
             Description = "A1 A0 and B1 B0 are 2-bit numbers. GT is 1 when A > B. EQ is 1 when A = B.",
-            Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["GT", "EQ"], Cols = 4, Rows = 3, Par = 4, Width = 28, Height = 18,
+            Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["GT", "EQ"], Cols = 4, Rows = 3, Par = 3, Width = 28, Height = 18,
             Tests = Truth(4, i =>
             {
                 int a = Num(i[0], i[1]), b = Num(i[2], i[3]);
@@ -258,7 +258,7 @@ public static class Levels
     public static Level Sandbox() => new Level
     {
         Id = "sandbox", Name = "SANDBOX",
-        Description = "No goals, no tests. An endless board to build whatever you like: oscillators, counters, adders...\n\nPan with the middle mouse button or the arrow keys, zoom with the mouse wheel, Home to recenter.",
+        Description = "No goals, no tests. An endless board to build whatever you like: oscillators, counters, adders...\n\nA wire fed by several outputs is on when any of them is (wired-OR).\n\nPan with the middle mouse button or the arrow keys, zoom with the mouse wheel, Home to recenter.",
         Inputs = ["I0", "I1", "I2", "I3"], Outputs = ["O0", "O1", "O2", "O3"], Cols = 8, Rows = 8, Par = 0, Width = 40, Height = 28, Infinite = true, UnlimitedGates = true, FreeTerminals = true,
     };
 }

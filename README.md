@@ -26,6 +26,7 @@ Options:
 - `dotnet run -- --validate` turns on the Khronos validation layer and logs its messages to the console.
 - `dotnet run -- --selftest` checks a built-in reference solution for every level, then lays each one out on its level's board (placing gates, painting wires, adding crossings), compiles the cells and runs the level's tests on the result. A level whose board is too small to wire fails here.
 - `dotnet run -- --routes [levelId] [attempts]` draws the board layouts the route check found; set `GATE_ROUTE_SIZE=WxH` to try another board size.
+- `dotnet run -- --pars [levelId] [seconds]` searches for solutions with fewer gates than par, under the old one-driver rule and with wired-OR, to check that pars are right. Puzzles without memory are searched exhaustively over loop-free circuits by truth table; memory puzzles by simulating every circuit, when there are few enough. Each search stops after the time limit (default 120 s).
 - `dotnet run -- --seed-solutions <levelId>` writes the reference solutions into the save file. This is for development: set `GATE_SAVE_PATH` to a scratch file first so your own save isn't overwritten.
 
 ## Cell wiring (prototype, `tile-wiring` branch)
@@ -34,7 +35,7 @@ The board is a grid of cells, and the board starts empty. Drag gates from **ADD 
 
 - **Crossings:** a third cell state, **crossing**, connects its left and right neighbours to each other and its top and bottom neighbours to each other, but keeps the two signals separate. Painting straight across a straight wire turns that cell into a crossing automatically. Clicking a conductive cell that has neighbours on both axes switches it between conductive and crossing.
 - **Infinite boards:** a level with `Infinite = true` (the sandbox, which is its own mode from the main menu rather than one of the puzzles: `Levels.Sandbox()`) has no edges. The view pans with the middle mouse button or the arrow keys, zooms with the mouse wheel, and Home recentres it. The board grows to cover whatever is on screen (up to 1000 cells a side), and terminals sit on the grid as blocked cells so wires can run around them. Saves and undo steps store only the area around terminals, gates and wires, however far you have panned. Cell-based saves don't store per-gate wiring (it's rebuilt from the cells on load), only fixed pin values and positions for the gates in use.
-- **Short circuits:** a conductor with more than one driver (gate outputs or level inputs) is shown in red. Its inputs are left undriven, so the tests fail.
+- **Wired-OR:** a conductor fed by more than one driver (gate outputs and/or level inputs) carries the OR of them: it is on when any of them is. It adds no delay of its own (the OR is seen in the same step). Hovering such a conductor says how many outputs feed it. Use a crossing cell where two wires must cross without joining.
 
 `Src/Router.cs` (A* orthogonal routing) isn't used on this branch. It's kept for a future auto-route tool that paints cells for you.
 

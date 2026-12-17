@@ -100,7 +100,6 @@ public sealed class Game
     RectF _board, _side;
     float _t, _gx, _gy, _pr, _termH;   // tile size (px), board origin, pin radius, terminal height
     TileBoard _tiles = null!;
-    int _shorts;
 
     Vector2 _mouse, _pressPos;
     bool _leftDown, _painting, _rightDown, _erasedAny;
@@ -340,7 +339,7 @@ public sealed class Game
     }
 
     /// <summary>Re-derives the circuit's wiring from the tiles.</summary>
-    void Recompile() => _shorts = _tiles.Compile(_c);
+    void Recompile() => _tiles.Compile(_c);
 
     void Changed()
     {
@@ -395,9 +394,7 @@ public sealed class Game
         }
         else
         {
-            Toast(_shorts > 0
-                ? $"{failures} of {lv.Tests.Count} tests failed - fix the short circuit{(_shorts == 1 ? "" : "s")} (red wires)"
-                : $"{failures} of {lv.Tests.Count} tests failed", Theme.Fail);
+            Toast($"{failures} of {lv.Tests.Count} tests failed", Theme.Fail);
         }
     }
 
@@ -1570,8 +1567,7 @@ public sealed class Game
 
     Color4 NetColor(TileBoard.NetInfo? n) =>
         n is null || n.DriverCount == 0 ? Theme.WireOff
-        : n.Short ? Theme.Fail
-        : Signal(_c.Value(n.Driver));
+        : Signal(_c.Value(n.Source));
 
     void DrawCell(int x, int y, float gap)
     {
@@ -1747,11 +1743,7 @@ public sealed class Game
             _b.Text(par, x + w - Batch2D.TextWidth(par, 2), y, 2, used <= lv.Par ? Theme.Pass : Theme.Warn);
         }
         y += 20;
-        if (_shorts > 0)
-        {
-            _b.Text($"SHORT CIRCUITS: {_shorts} (red wires)", x, y, 2, Theme.Fail);
-            y += 20;
-        }
+
         if (_save.Best.TryGetValue(lv.Id, out int best))
         {
             _b.Text($"BEST: {best}", x, y, 2, Theme.Pass);
@@ -1948,8 +1940,8 @@ public sealed class Game
             int i = _tiles.Index(t.X, t.Y);
             byte cell = _tiles.Cell[i];
             var net = _tiles.NetAt(i, false) ?? _tiles.NetAt(i, true);
-            if (cell != TileBoard.Empty && net is { Short: true })
-                return $"SHORT CIRCUIT: this conductor is driven by {net.DriverCount} outputs. Right-drag to erase.";
+            if (cell == TileBoard.Wire && net is { IsWiredOr: true })
+                return $"Wired-OR: this conductor is fed by {net.DriverCount} outputs and is on when any of them is.";
             if (cell == TileBoard.Crossing)
                 return "Crossing: left/right and top/bottom carry separate signals. Click to make it a plain conductive cell.";
             if (cell == TileBoard.Wire)

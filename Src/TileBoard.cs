@@ -71,9 +71,12 @@ sealed class TileBoard
 
     public sealed class NetInfo
     {
-        public Node Driver;
-        public int DriverCount;
-        public bool Short => DriverCount > 1;
+        /// <summary>Everything feeding the net: gate outputs and level inputs.</summary>
+        public readonly List<Node> Drivers = new();
+        /// <summary>What a pin on the net reads: its one driver, or the wired-OR node when there are several.</summary>
+        public Node Source;
+        public int DriverCount => Drivers.Count;
+        public bool IsWiredOr => Drivers.Count > 1;
     }
 
     /// <summary>Input pins relative to the gate body's top-left cell: the outside cell and its side facing the pin.</summary>
@@ -696,8 +699,8 @@ sealed class TileBoard
 
     /// <summary>
     /// Works out which cells form one net and writes the wiring into the circuit: every input pin on a net with
-    /// exactly one driver (gate output or level input) is driven by it. Nets with several drivers are shorts:
-    /// their inputs are left undriven. Returns the number of shorted nets.
+    /// a driver (gate output or level input) reads it. A net with several drivers is a wired-OR: its pins read the
+    /// OR of all of them. Returns the number of wired-OR nets.
     /// </summary>
     public int Compile(Circuit c)
     {
@@ -723,21 +726,25 @@ sealed class TileBoard
 
         for (int g = 0; g < c.Gates.Length; g++)
             if (PinNet(new PinRef(PinKind.GateOut, g)) is { } root)
-            {
-                var n = Net(root);
-                n.Driver = Node.Gate(g);
-                n.DriverCount++;
-            }
+                Net(root).Drivers.Add(Node.Gate(g));
         for (int i = 0; i < c.Inputs.Length; i++)
             if (PinNet(new PinRef(PinKind.LevelIn, i)) is { } root)
+                Net(root).Drivers.Add(Node.Input(i));
+
+        var orNets = new List<Node[]>();
+        foreach (var n in _nets.Values)
+        {
+            if (n.Drivers.Count == 1) n.Source = n.Drivers[0];
+            else if (n.Drivers.Count > 1)
             {
-                var n = Net(root);
-                n.Driver = Node.Input(i);
-                n.DriverCount++;
+                n.Source = Node.Or(orNets.Count);
+                orNets.Add(n.Drivers.ToArray());
             }
+        }
+        c.SetOrNets(orNets);
 
         Node DriverFor(PinRef p) =>
-            PinNet(p) is { } root && _nets.TryGetValue(root, out var n) && n.DriverCount == 1 ? n.Driver : Node.None;
+            PinNet(p) is { } root && _nets.TryGetValue(root, out var n) ? n.Source : Node.None;
 
         for (int g = 0; g < c.Gates.Length; g++)
             for (int p = 0; p < GateCell.PinCount; p++)
@@ -746,7 +753,7 @@ sealed class TileBoard
             c.OutputDrivers[o] = DriverFor(new PinRef(PinKind.LevelOut, o));
 
         c.SetActive(Enumerable.Range(0, c.Gates.Length).Where(g => g < GatePos.Length && IsPlaced(g)));
-        return _nets.Values.Count(n => n.Short);
+        return orNets.Count;
     }
 
     /// <summary>The net root a pin is attached to, or null if the cell next to it isn't conductive.</summary>
