@@ -1,0 +1,962 @@
+using System.Numerics;
+using Gate.Rendering;
+using Silk.NET.Input;
+using Silk.NET.Windowing;
+
+namespace Gates;
+
+static class Theme
+{
+    public static readonly Color4 Bg = Color4.Hex(0x0E1016);
+    public static readonly Color4 Board = Color4.Hex(0x161B25);
+    public static readonly Color4 Hole = Color4.Hex(0x1B2130);
+    public static readonly Color4 Panel = Color4.Hex(0x1A1F2A);
+    public static readonly Color4 PanelEdge = Color4.Hex(0x2B3242);
+    public static readonly Color4 GateBody = Color4.Hex(0x2A3245);
+    public static readonly Color4 GateEdge = Color4.Hex(0x56627D);
+    public static readonly Color4 Text = Color4.Hex(0xE5E9F0);
+    public static readonly Color4 Dim = Color4.Hex(0x6F7A8F);
+    public static readonly Color4 Dim2 = Color4.Hex(0xA3ACBF);
+    public static readonly Color4 Accent = Color4.Hex(0x7AA2F7);
+    public static readonly Color4 On = Color4.Hex(0x4ADE80);
+    public static readonly Color4 WireOff = Color4.Hex(0x4A5570);
+    public static readonly Color4 PinOff = Color4.Hex(0x3A4459);
+    public static readonly Color4 Pass = Color4.Hex(0x4ADE80);
+    public static readonly Color4 Fail = Color4.Hex(0xF87171);
+    public static readonly Color4 Warn = Color4.Hex(0xFBBF24);
+    public static readonly Color4 RowHi = Color4.Hex(0x26304A);
+    public static readonly Color4 RowHover = Color4.Hex(0x212838);
+    public static readonly Color4 Button = Color4.Hex(0x283044);
+    public static readonly Color4 ButtonHi = Color4.Hex(0x35405A);
+    public static readonly Color4 ButtonSel = Color4.Hex(0x3B5190);
+}
+
+readonly record struct RectF(float X, float Y, float W, float H)
+{
+    public bool Contains(Vector2 p) => p.X >= X && p.X < X + W && p.Y >= Y && p.Y < Y + H;
+}
+
+enum Tool { Wire, Cross, Gate, Erase, In, Out }
+
+public sealed class Game
+{
+    const float TopH = 56, SideW = 380, BottomH = 30;
+    static readonly string[] ToolNames = ["WIRE", "CROSS", "GATE", "ERASE", "IN", "OUT"];
+    static readonly float[] Speeds = [1, 2, 5, 10, 30, 60, 240, 1000];
+
+    readonly IWindow _win;
+    readonly VulkanRenderer _gfx;
+    readonly Batch2D _b = new();
+    IKeyboard? _kb;
+    float _W, _H;
+
+    readonly SaveData _save = SaveData.Load();
+    readonly List<Level> _levels = Levels.All();
+    readonly Level _sandbox = Levels.Sandbox();
+    int _li;                                  // level index, -1 = sandbox
+    Level Level => _li < 0 ? _sandbox : _levels[_li];
+
+    Board _board = null!;
+    Board.Compiled _comp = null!;
+    Simulator _sim = null!;
+    bool _dirty = true;
+    bool[] _inputs = [];
+    int _outputCount;
+    RowResult[]? _results;
+    int _selRow = -1;
+
+    Tool _tool = Tool.Wire;
+    int _rot;
+    int _speedIdx = 5;
+    bool _paused;
+    double _simAcc;
+
+    Vector2 _cam;
+    float _zoom = 40;
+
+    Vector2 _mouse;
+    bool _painting, _erasing, _panning;
+    Hex _lastHex, _pressHex;
+    bool _dragged;
+    Dictionary<Hex, Cell>? _strokeSnap;
+    bool _strokeChanged;
+    readonly Stack<Dictionary<Hex, Cell>> _undo = new(), _redo = new();
+
+    readonly List<(RectF R, Action A)> _buttons = new();
+    readonly List<(RectF R, int Row)> _rowRects = new();
+    bool _showLevels;
+    string _toast = "";
+    double _toastT;
+    Color4 _toastColor = Theme.Text;
+
+    public Game(IWindow win, IInputContext input, VulkanRenderer gfx)
+    {
+        _win = win;
+        _gfx = gfx;
+        foreach (var mouse in input.Mice)
+        {
+            mouse.MouseDown += OnMouseDown;
+            mouse.MouseUp += OnMouseUp;
+            mouse.MouseMove += (_, p) => OnMouseMove(p);
+            mouse.Scroll += (_, w) => OnScroll(w.Y);
+        }
+        foreach (var kb in input.Keyboards)
+        {
+            _kb ??= kb;
+            kb.KeyDown += OnKeyDown;
+        }
+        int start = _save.Current == "sandbox" ? -1 : Math.Max(0, _levels.FindIndex(l => l.Id == _save.Current));
+        if (_save.Current == "") start = Math.Max(0, _levels.FindIndex(l => !_save.For(l.Id).Solved));
+        LoadLevel(start);
+    }
+
+    // ------------------------------------------------------------------ level state
+
+    void LoadLevel(int li)
+    {
+        _li = li;
+        _board = Level.NewBoard();
+        SaveData.LoadInto(_save.For(Level.Id), _board);
+        _undo.Clear();
+        _redo.Clear();
+        _results = null;
+        _selRow = -1;
+        _inputs = new bool[Level.Inputs.Length];
+        _save.Current = Level.Id;
+        if (!Level.Sandbox && _tool is Tool.In or Tool.Out) _tool = Tool.Wire;
+        _dirty = true;
+        _layoutValid = false;
+        FitView();
+    }
+
+    void SaveBoard()
+    {
+        SaveData.Store(_save.For(Level.Id), _board);
+        _save.Write();
+    }
+
+    public void SaveAll() => SaveBoard();
+
+    void Recompile()
+    {
+        int nIn = Level.Inputs.Length, nOut = Level.Outputs.Length;
+        if (Level.Sandbox)
+        {
+            nIn = _board.Cells.Values.Where(c => c.Kind == CellKind.In).Select(c => c.Index + 1).DefaultIfEmpty(0).Max();
+            nOut = _board.Cells.Values.Where(c => c.Kind == CellKind.Out).Select(c => c.Index + 1).DefaultIfEmpty(0).Max();
+        }
+        if (_inputs.Length != nIn)
+        {
+            var old = _inputs;
+            _inputs = new bool[nIn];
+            Array.Copy(old, _inputs, Math.Min(old.Length, nIn));
+        }
+        _outputCount = nOut;
+        _comp = _board.Compile(nIn, nOut);
+        _sim = new Simulator(_comp.Netlist);
+        _dirty = false;
+    }
+
+    void Changed()
+    {
+        _dirty = true;
+        _results = null;
+    }
+
+    void PushUndo(Dictionary<Hex, Cell> snap)
+    {
+        _undo.Push(snap);
+        _redo.Clear();
+        Changed();
+        SaveBoard();
+    }
+
+    void Undo()
+    {
+        if (_undo.Count == 0) return;
+        _redo.Push(_board.Snapshot());
+        _board.Restore(_undo.Pop());
+        Changed();
+        SaveBoard();
+    }
+
+    void Redo()
+    {
+        if (_redo.Count == 0) return;
+        _undo.Push(_board.Snapshot());
+        _board.Restore(_redo.Pop());
+        Changed();
+        SaveBoard();
+    }
+
+    void ClearBoard()
+    {
+        var snap = _board.Snapshot();
+        foreach (var h in _board.Cells.Where(kv => !kv.Value.Locked).Select(kv => kv.Key).ToList()) _board.Remove(h);
+        foreach (var h in _board.Cells.Keys.ToList()) _board.Cells[h] = _board.Cells[h] with { Links = 0 };
+        PushUndo(snap);
+        Toast("Board cleared (Ctrl+Z to undo).", Theme.Dim2);
+    }
+
+    void RunTests()
+    {
+        if (Level.Sandbox) return;
+        if (_dirty) Recompile();
+        _results = Verifier.Run(_comp.Netlist, Level, out int failures);
+        int gates = _board.GateCount;
+        if (failures == 0)
+        {
+            var s = _save.For(Level.Id);
+            bool first = !s.Solved;
+            s.Solved = true;
+            if (s.Best == 0 || gates < s.Best) s.Best = gates;
+            SaveBoard();
+            Toast(first ? $"SOLVED with {gates} gate{(gates == 1 ? "" : "s")}! (par {Level.Par})" : $"All rows pass: {gates} gates (best {s.Best}, par {Level.Par}).", Theme.Pass);
+        }
+        else Toast($"{failures} of {_results.Length} rows fail.", Theme.Fail);
+    }
+
+    void Toast(string s, Color4 c)
+    {
+        _toast = s;
+        _toastT = 3.5;
+        _toastColor = c;
+    }
+
+    // ------------------------------------------------------------------ view
+
+    RectF Area => new(SideW, TopH, _W - SideW, _H - TopH - BottomH);
+    bool _layoutValid;
+
+    Vector2 ToScreen(Vector2 boardPt)
+    {
+        var a = Area;
+        return new Vector2(a.X + a.W / 2, a.Y + a.H / 2) + (boardPt - _cam) * _zoom;
+    }
+
+    Vector2 ToBoard(Vector2 screen)
+    {
+        var a = Area;
+        return (screen - new Vector2(a.X + a.W / 2, a.Y + a.H / 2)) / _zoom + _cam;
+    }
+
+    void FitView()
+    {
+        if (_W <= 0) return;
+        IEnumerable<Hex> hexes = Level.Sandbox ? _board.Cells.Keys : _board.AllHexes();
+        if (!hexes.Any()) { _cam = Vector2.Zero; _zoom = 40; _layoutValid = true; return; }
+        var pts = hexes.Select(h => h.Center).ToList();
+        var min = new Vector2(pts.Min(p => p.X) - 1.2f, pts.Min(p => p.Y) - 1.2f);
+        var max = new Vector2(pts.Max(p => p.X) + 1.2f, pts.Max(p => p.Y) + 1.2f);
+        if (Level.Sandbox) { min -= new Vector2(4); max += new Vector2(4); }
+        _cam = (min + max) / 2;
+        var a = Area;
+        _zoom = Math.Clamp(MathF.Min(a.W / (max.X - min.X), a.H / (max.Y - min.Y)), 10, 90);
+        _layoutValid = true;
+    }
+
+    bool OverBoard(out Hex h)
+    {
+        h = Hex.FromPoint(ToBoard(_mouse));
+        return Area.Contains(_mouse) && !_showLevels;
+    }
+
+    // ------------------------------------------------------------------ editing
+
+    bool CanPlace(Hex h) => _board.InBounds(h) && _board.Get(h) is not { Locked: true };
+
+    void SetCell(Hex h, Cell? c)
+    {
+        if (!CanPlace(h)) return;
+        var old = _board.Get(h);
+        if (old == c) return;
+        if (c is null) _board.Remove(h);
+        else _board.Cells[h] = c with { Links = old?.Links ?? 0 };    // a gate or crossing dropped on a wire keeps its links
+        _strokeChanged = true;
+        Changed();
+    }
+
+    void BeginStroke()
+    {
+        _strokeSnap = _board.Snapshot();
+        _strokeChanged = false;
+    }
+
+    void EndStroke()
+    {
+        if (_strokeSnap is not null && _strokeChanged) PushUndo(_strokeSnap);
+        _strokeSnap = null;
+        _strokeChanged = false;
+    }
+
+    /// <summary>
+    /// Erases a hex, or paints a wire on it (if it's empty) and links it to the hex the drag came from.
+    /// Only the hexes a drag passes through are linked, one after the other.
+    /// </summary>
+    void PaintAt(Hex h, Hex? from)
+    {
+        if (_erasing) { SetCell(h, null); return; }
+        if (_board.Get(h) is null) SetCell(h, new Cell(CellKind.Wire));
+        if (from is { } f && Board.SideTo(f, h) is int side and >= 0 && _board.Get(f) is not null && _board.Get(h) is not null
+            && !_board.Connects(f, side))
+        {
+            _board.SetLink(f, side, true);
+            _strokeChanged = true;
+            Changed();
+        }
+    }
+
+    /// <summary>Paints every hex on the straight line between two hexes, so a fast drag leaves no gaps.</summary>
+    void PaintLine(Hex from, Hex to)
+    {
+        var a = from.Center;
+        var b = to.Center;
+        int n = Math.Max(1, (int)MathF.Ceiling(Vector2.Distance(a, b) / 0.4f));
+        var prev = from;
+        for (int i = 1; i <= n; i++)
+        {
+            var h = Hex.FromPoint(Vector2.Lerp(a, b, (float)i / n));
+            if (h == prev) continue;
+            PaintAt(h, prev);
+            prev = h;
+        }
+    }
+
+    int NextIndex(CellKind kind)
+    {
+        var used = _board.Cells.Values.Where(c => c.Kind == kind).Select(c => c.Index).ToHashSet();
+        int i = 0;
+        while (used.Contains(i)) i++;
+        return i;
+    }
+
+    void ClickTool(Hex h)
+    {
+        var c = _board.Get(h);
+        BeginStroke();
+        switch (_tool)
+        {
+            case Tool.Cross:
+                if (c is null || c.Kind == CellKind.Wire) SetCell(h, new Cell(CellKind.Cross));
+                else if (c.Kind == CellKind.Cross) SetCell(h, new Cell(CellKind.Wire));
+                break;
+            case Tool.Gate:
+                if (c?.Kind == CellKind.Gate) SetCell(h, c with { Rot = (c.Rot + 1) % 6 });
+                else if (c is null || c.Kind is CellKind.Wire or CellKind.Cross) SetCell(h, new Cell(CellKind.Gate, _rot));
+                break;
+            case Tool.In or Tool.Out:
+                var kind = _tool == Tool.In ? CellKind.In : CellKind.Out;
+                if (c is null || c.Kind is CellKind.Wire or CellKind.Cross) SetCell(h, new Cell(kind, Index: NextIndex(kind)));
+                break;
+        }
+        EndStroke();
+    }
+
+    void Rotate(int by)
+    {
+        if (OverBoard(out var h) && _board.Get(h) is { Kind: CellKind.Gate, Locked: false } g)
+        {
+            BeginStroke();
+            SetCell(h, g with { Rot = ((g.Rot + by) % 6 + 6) % 6 });
+            EndStroke();
+        }
+        else _rot = ((_rot + by) % 6 + 6) % 6;
+    }
+
+    // ------------------------------------------------------------------ input
+
+    bool Down(Key k) => _kb?.IsKeyPressed(k) == true;
+    bool Ctrl => Down(Key.ControlLeft) || Down(Key.ControlRight);
+    bool Shift => Down(Key.ShiftLeft) || Down(Key.ShiftRight);
+
+    void OnMouseDown(IMouse mouse, MouseButton button)
+    {
+        _mouse = mouse.Position;
+        if (button == MouseButton.Left)
+        {
+            foreach (var (r, a) in _buttons)
+                if (r.Contains(_mouse)) { a(); return; }
+            if (_showLevels) { _showLevels = false; return; }
+            foreach (var (r, row) in _rowRects)
+                if (r.Contains(_mouse))
+                {
+                    _selRow = row;
+                    _inputs = (bool[])Level.Tests[row].In.Clone();
+                    _sim.Reset();
+                    return;
+                }
+        }
+        if (button == MouseButton.Middle) { _panning = true; return; }
+        if (!OverBoard(out var h)) return;
+
+        if (button == MouseButton.Right)
+        {
+            _erasing = true;
+            _lastHex = h;
+            BeginStroke();
+            PaintAt(h, null);
+            return;
+        }
+        if (button != MouseButton.Left) return;
+
+        _pressHex = h;
+        _dragged = false;
+        if (_board.Get(h) is { Kind: CellKind.In } && _tool != Tool.Erase)
+        {
+            // a click toggles the input; a drag paints a wire out of it
+            _painting = true;
+            _lastHex = h;
+            BeginStroke();
+            return;
+        }
+        switch (_tool)
+        {
+            case Tool.Wire:
+                _painting = true;
+                _lastHex = h;
+                BeginStroke();
+                PaintAt(h, null);
+                break;
+            case Tool.Erase:
+                _erasing = true;
+                _lastHex = h;
+                BeginStroke();
+                PaintAt(h, null);
+                break;
+            default:
+                ClickTool(h);
+                break;
+        }
+    }
+
+    void OnMouseMove(Vector2 p)
+    {
+        var d = p - _mouse;
+        _mouse = p;
+        if (_panning) { _cam -= d / _zoom; return; }
+        if (_painting || _erasing)
+        {
+            var h = Hex.FromPoint(ToBoard(p));
+            if (h != _lastHex)
+            {
+                _dragged = true;
+                PaintLine(_lastHex, h);
+                _lastHex = h;
+            }
+        }
+    }
+
+    void OnMouseUp(IMouse mouse, MouseButton button)
+    {
+        if (button == MouseButton.Middle) _panning = false;
+        if ((button == MouseButton.Left && _painting) || (button == MouseButton.Right && _erasing) || (button == MouseButton.Left && _erasing && _tool == Tool.Erase))
+        {
+            if (button == MouseButton.Left && _painting && !_dragged && _board.Get(_pressHex) is { Kind: CellKind.In } input)
+            {
+                if (input.Index < _inputs.Length) _inputs[input.Index] = !_inputs[input.Index];
+                _selRow = -1;
+            }
+            _painting = _erasing = false;
+            EndStroke();
+        }
+    }
+
+    void OnScroll(float dy)
+    {
+        if (!Area.Contains(_mouse) || _showLevels) return;
+        var before = ToBoard(_mouse);
+        _zoom = Math.Clamp(_zoom * MathF.Pow(1.15f, dy), 8, 160);
+        _cam += before - ToBoard(_mouse);
+    }
+
+    void OnKeyDown(IKeyboard kb, Key key, int scancode)
+    {
+        switch (key)
+        {
+            case Key.Escape: if (_showLevels) _showLevels = false; else _tool = Tool.Wire; break;
+            case Key.Number1: _tool = Tool.Wire; break;
+            case Key.Number2: _tool = Tool.Cross; break;
+            case Key.Number3: _tool = Tool.Gate; break;
+            case Key.Number4: _tool = Tool.Erase; break;
+            case Key.Number5 when Level.Sandbox: _tool = Tool.In; break;
+            case Key.Number6 when Level.Sandbox: _tool = Tool.Out; break;
+            case Key.R: Rotate(Shift ? -1 : 1); break;
+            case Key.Z when Ctrl: if (Shift) Redo(); else Undo(); break;
+            case Key.Y when Ctrl: Redo(); break;
+            case Key.Space: _paused = !_paused; break;
+            case Key.Period: if (_paused) { if (_dirty) Recompile(); _sim.Step(_inputs); } break;
+            case Key.LeftBracket: _speedIdx = Math.Max(0, _speedIdx - 1); break;
+            case Key.RightBracket: _speedIdx = Math.Min(Speeds.Length - 1, _speedIdx + 1); break;
+            case Key.T: RunTests(); break;
+            case Key.L: _showLevels = !_showLevels; break;
+            case Key.Home: FitView(); break;
+            case Key.PageUp: PrevLevel(); break;
+            case Key.PageDown: NextLevel(); break;
+        }
+    }
+
+    void SwitchTo(int li)
+    {
+        SaveBoard();
+        LoadLevel(li);
+        _showLevels = false;
+    }
+
+    void PrevLevel() => SwitchTo(_li < 0 ? _levels.Count - 1 : Math.Max(0, _li - 1));
+    void NextLevel() => SwitchTo(_li < 0 ? 0 : Math.Min(_levels.Count - 1, _li + 1));
+
+    // ------------------------------------------------------------------ update
+
+    public void Update(double dt)
+    {
+        if (_dirty) Recompile();
+        if (_toastT > 0) _toastT -= dt;
+
+        float pan = 600 * (float)dt / _zoom;
+        if (Down(Key.Left)) _cam.X -= pan;
+        if (Down(Key.Right)) _cam.X += pan;
+        if (Down(Key.Up)) _cam.Y -= pan;
+        if (Down(Key.Down)) _cam.Y += pan;
+
+        if (_paused) return;
+        _simAcc += dt * Speeds[_speedIdx];
+        int steps = (int)Math.Min(_simAcc, 2000);
+        _simAcc -= steps;
+        if (_simAcc > 1) _simAcc = 0;
+        for (int i = 0; i < steps; i++)
+            if (!_sim.Step(_inputs)) break;   // settled: nothing more will change
+    }
+
+    // ------------------------------------------------------------------ drawing
+
+    public void Render()
+    {
+        var size = _win.Size;
+        if (size.X <= 0 || size.Y <= 0) return;
+        _W = size.X;
+        _H = size.Y;
+        if (!_layoutValid) FitView();
+        if (_dirty) Recompile();
+
+        _b.Clear();
+        _buttons.Clear();
+        _rowRects.Clear();
+
+        DrawBoard();
+        DrawTopBar();
+        DrawSidebar();
+        DrawStatusBar();
+        if (_showLevels)
+        {
+            _buttons.Clear();
+            _rowRects.Clear();
+            DrawLevelMenu();
+        }
+        DrawToast();
+
+        var bg = Theme.Bg;
+        _gfx.Draw(_b.Vertices, _b.Count, bg.R, bg.G, bg.B, _W, _H);
+    }
+
+    Color4 Signal(bool on) => on ? Theme.On : Theme.WireOff;
+
+    void HexFill(Vector2 c, float r, Color4 col)
+    {
+        for (int i = 0; i < 6; i++)
+            _b.Triangle(c, c + Hex.Corner(i) * r, c + Hex.Corner(i + 1) * r, col);
+    }
+
+    void HexOutline(Vector2 c, float r, float t, Color4 col)
+    {
+        float ri = r - t / Hex.Apothem;
+        for (int i = 0; i < 6; i++)
+            _b.Quad(c + Hex.Corner(i) * r, c + Hex.Corner(i + 1) * r, c + Hex.Corner(i + 1) * ri, c + Hex.Corner(i) * ri, col);
+    }
+
+    float LabelScale => _zoom >= 80 ? 2 : 1;
+
+    bool NetOn(int net) => net >= 0 && net < _sim.NetVal.Length && _sim.NetVal[net];
+
+    void DrawBoard()
+    {
+        var a = Area;
+        _b.Rect(a.X, a.Y, a.W, a.H, Theme.Bg);
+
+        // the empty board
+        var tl = ToBoard(new Vector2(a.X, a.Y));
+        var br = ToBoard(new Vector2(a.X + a.W, a.Y + a.H));
+        int c0 = (int)MathF.Floor(tl.X / 1.5f) - 1, c1 = (int)MathF.Ceiling(br.X / 1.5f) + 1;
+        int r0 = (int)MathF.Floor(tl.Y / MathF.Sqrt(3)) - 2, r1 = (int)MathF.Ceiling(br.Y / MathF.Sqrt(3)) + 2;
+        if (!Level.Sandbox)
+        {
+            c0 = Math.Max(c0, 0); c1 = Math.Min(c1, _board.Width - 1);
+            r0 = Math.Max(r0, 0); r1 = Math.Min(r1, _board.Height - 1);
+        }
+        if ((long)(c1 - c0 + 1) * (r1 - r0 + 1) < 40000)
+            for (int col = c0; col <= c1; col++)
+                for (int row = r0; row <= r1; row++)
+                {
+                    var h = Hex.FromOffset(col, row);
+                    if (!_board.InBounds(h)) continue;
+                    var p = ToScreen(h.Center);
+                    HexFill(p, _zoom * 0.96f, Theme.Board);
+                    if (_zoom >= 14) _b.Circle(p.X, p.Y, MathF.Max(1, _zoom * 0.05f), Theme.Hole, 6);
+                }
+
+        foreach (var (h, c) in _board.Cells)
+        {
+            var p = ToScreen(h.Center);
+            if (p.X < a.X - _zoom * 2 || p.X > a.X + a.W + _zoom * 2 || p.Y < a.Y - _zoom * 2 || p.Y > a.Y + a.H + _zoom * 2) continue;
+            switch (c.Kind)
+            {
+                case CellKind.Wire: DrawWire(h, p); break;
+                case CellKind.Cross: DrawCross(h, p); break;
+                case CellKind.Gate: DrawGate(h, p, c.Rot, _comp.GateIndex.GetValueOrDefault(h, -1), 1); break;
+                case CellKind.In or CellKind.Out: DrawTerminal(h, p, c); break;
+            }
+        }
+
+        // what the current tool would do
+        if (OverBoard(out var hh) && !_painting && !_erasing && !_panning)
+        {
+            var p = ToScreen(hh.Center);
+            var cell = _board.Get(hh);
+            bool ok = CanPlace(hh);
+            if (_tool == Tool.Gate && ok && cell?.Kind != CellKind.Gate && cell?.Kind is not (CellKind.In or CellKind.Out))
+                DrawGate(hh, p, _rot, -1, 0.45f);
+            else if (cell?.Kind != CellKind.Gate || _tool == Tool.Erase)
+                HexOutline(p, _zoom * 0.96f, MathF.Max(1.5f, _zoom * 0.05f),
+                    (ok ? (_tool == Tool.Erase ? Theme.Fail : Theme.Accent) : Theme.Dim).WithAlpha(0.7f));
+        }
+    }
+
+    void DrawWire(Hex h, Vector2 p)
+    {
+        bool on = NetOn(_comp.CellNet.GetValueOrDefault(h, -1));
+        var col = Signal(on);
+        float t = _zoom * 0.3f;
+        int links = 0;
+        for (int s = 0; s < 6; s++)
+        {
+            if (!_board.Connects(h, s)) continue;
+            links++;
+            _b.Line(p, p + Hex.SideDir(s) * Hex.Apothem * _zoom * 1.01f, t, col);
+        }
+        _b.Circle(p.X, p.Y, links == 0 ? _zoom * 0.3f : t * 0.5f, col, 14);
+    }
+
+    void DrawCross(Hex h, Vector2 p)
+    {
+        HexOutline(p, _zoom * 0.7f, MathF.Max(1, _zoom * 0.04f), Theme.PanelEdge);
+        float t = _zoom * 0.3f;
+        for (int axis = 0; axis < 3; axis++)
+        {
+            bool used = _board.Connects(h, axis) || _board.Connects(h, axis + 3);
+            var col = used ? Signal(NetOn(_comp.CrossNet.GetValueOrDefault((h, axis), -1))) : Theme.PinOff;
+            var d = Hex.SideDir(axis) * Hex.Apothem * _zoom * 1.01f;
+            _b.Line(p - d * 0.6f, p + d * 0.6f, t + _zoom * 0.14f, Theme.Board);   // gap so the axes look stacked
+            _b.Line(p - d, p + d, t, col);
+        }
+    }
+
+    void DrawGate(Hex h, Vector2 p, int rot, int gi, float alpha)
+    {
+        HexFill(p, _zoom * 0.95f, Theme.GateBody.WithAlpha(alpha));
+        HexOutline(p, _zoom * 0.95f, MathF.Max(1.5f, _zoom * 0.06f), Theme.GateEdge.WithAlpha(alpha));
+        var pins = gi >= 0 ? _comp.Netlist.Gates[gi] : null;
+        int sel = gi >= 0 ? Enumerable.Range(0, 4).FirstOrDefault(o => _sim.GateOut[gi * 4 + o]) : 0;
+
+        float pr = _zoom * 0.2f;
+        // stubs from each connected pin to the edge, in the colour of its net
+        for (int pin = 0; pin < 6; pin++)
+        {
+            int side = GatePins.Side(pin, rot);
+            if (gi < 0 || !_board.Connects(h, side)) continue;
+            var pp = p + Hex.SideDir(side) * Hex.Apothem * _zoom * 0.62f;
+            _b.Line(pp, p + Hex.SideDir(side) * Hex.Apothem * _zoom * 1.01f, _zoom * 0.3f, Signal(NetOn(pins![pin])));
+        }
+        // the selector: a line from the centre to the output that is on
+        {
+            var sp = p + Hex.SideDir(GatePins.Side(2 + sel, rot)) * Hex.Apothem * _zoom * 0.62f;
+            _b.Line(p, sp, MathF.Max(2, _zoom * 0.08f), (gi >= 0 ? Theme.On : Theme.Dim).WithAlpha(alpha));
+            _b.Circle(p.X, p.Y, MathF.Max(2, _zoom * 0.08f), (gi >= 0 ? Theme.On : Theme.Dim).WithAlpha(alpha), 10);
+        }
+        for (int pin = 0; pin < 6; pin++)
+        {
+            int side = GatePins.Side(pin, rot);
+            var pp = p + Hex.SideDir(side) * Hex.Apothem * _zoom * 0.62f;
+            bool on = gi >= 0 && (GatePins.IsOutput(pin) ? _sim.GateOut[gi * 4 + pin - 2] : NetOn(pins![pin]));
+            bool input = !GatePins.IsOutput(pin);
+            var fill = on ? Theme.On : (input ? Theme.Accent.WithAlpha(0.35f) : Theme.PinOff);
+            _b.Circle(pp.X, pp.Y, pr, fill.WithAlpha(alpha), 16);
+            if (input) _b.Ring(pp.X, pp.Y, pr, MathF.Max(1, _zoom * 0.03f), Theme.Accent.WithAlpha(alpha), 16);
+            if (_zoom >= 34)
+                _b.TextCentered(GatePins.Labels[pin], pp.X, pp.Y, LabelScale, (on ? Theme.Bg : Theme.Text).WithAlpha(alpha));
+        }
+    }
+
+    void DrawTerminal(Hex h, Vector2 p, Cell c)
+    {
+        bool input = c.Kind == CellKind.In;
+        bool on = input ? c.Index < _inputs.Length && _inputs[c.Index] : NetOn(_comp.CellNet.GetValueOrDefault(h, -1));
+        var edge = Theme.Accent;
+        if (!input && _selRow >= 0 && c.Index < Level.Tests[_selRow].Out.Length)
+            edge = Level.Tests[_selRow].Out[c.Index] == on ? Theme.Pass : Theme.Fail;
+        for (int s = 0; s < 6; s++)
+            if (_board.Connects(h, s))
+                _b.Line(p, p + Hex.SideDir(s) * Hex.Apothem * _zoom * 1.01f, _zoom * 0.3f, Signal(on));
+        HexFill(p, _zoom * 0.8f, Theme.Panel);
+        HexOutline(p, _zoom * 0.8f, MathF.Max(2, _zoom * 0.06f), edge);
+        string name = TerminalName(c);
+        float lampY = p.Y + (_zoom >= 24 ? _zoom * 0.22f : 0);
+        if (input)
+        {
+            _b.RoundRect(p.X - _zoom * 0.32f, lampY - _zoom * 0.18f, _zoom * 0.64f, _zoom * 0.36f, _zoom * 0.18f, on ? Theme.On : Theme.PinOff);
+            _b.Circle(p.X + (on ? 1 : -1) * _zoom * 0.14f, lampY, _zoom * 0.14f, Theme.Text, 12);
+        }
+        else
+        {
+            _b.Circle(p.X, lampY, _zoom * 0.22f, on ? Theme.On : Theme.PinOff, 18);
+            if (!input && _selRow >= 0 && c.Index < Level.Tests[_selRow].Out.Length && _zoom >= 24)
+                _b.TextCentered(Level.Tests[_selRow].Out[c.Index] ? "1" : "0", p.X, lampY, 1, on ? Theme.Bg : Theme.Text);
+        }
+        if (_zoom >= 24) _b.TextCentered(name, p.X, p.Y - _zoom * 0.3f, LabelScale, Theme.Text);
+    }
+
+    string TerminalName(Cell c)
+    {
+        var names = c.Kind == CellKind.In ? Level.Inputs : Level.Outputs;
+        if (c.Index < names.Length) return names[c.Index];
+        return (c.Kind == CellKind.In ? "I" : "O") + c.Index;
+    }
+
+    // ------------------------------------------------------------------ panels
+
+    bool Button(RectF r, string label, Action a, bool selected = false, bool enabled = true, float scale = 2)
+    {
+        bool hover = r.Contains(_mouse) && enabled;
+        _b.RoundRect(r.X, r.Y, r.W, r.H, 5, selected ? Theme.ButtonSel : hover ? Theme.ButtonHi : Theme.Button);
+        _b.TextCentered(label, r.X + r.W / 2, r.Y + r.H / 2, scale, enabled ? Theme.Text : Theme.Dim);
+        if (enabled) _buttons.Add((r, a));
+        return hover;
+    }
+
+    void DrawTopBar()
+    {
+        _b.Rect(0, 0, _W, TopH, Theme.Panel);
+        _b.Rect(0, TopH - 1, _W, 1, Theme.PanelEdge);
+        _b.Text("GATES", 18, 18, 3, Theme.Accent);
+
+        float x = SideW;
+        Button(new RectF(x, 12, 40, 32), "<", PrevLevel, enabled: _li != 0);
+        x += 46;
+        string title = Level.Sandbox ? "SANDBOX" : $"{_li + 1}. {Level.Name}";
+        var tr = new RectF(x, 12, 300, 32);
+        Button(tr, title, () => _showLevels = true);
+        x += 306;
+        Button(new RectF(x, 12, 40, 32), ">", NextLevel, enabled: _li < _levels.Count - 1);
+        x += 56;
+        Button(new RectF(x, 12, 120, 32), "SANDBOX", () => SwitchTo(-1), selected: Level.Sandbox, enabled: !Level.Sandbox);
+
+        float rx = _W - 16;
+        if (!Level.Sandbox)
+        {
+            rx -= 100;
+            Button(new RectF(rx, 12, 100, 32), "TEST", RunTests);
+        }
+        rx -= 106;
+        Button(new RectF(rx, 12, 100, 32), "CLEAR", ClearBoard);
+        rx -= 106;
+        Button(new RectF(rx, 12, 100, 32), "REDO", Redo, enabled: _redo.Count > 0);
+        rx -= 106;
+        Button(new RectF(rx, 12, 100, 32), "UNDO", Undo, enabled: _undo.Count > 0);
+        rx -= 136;
+        Button(new RectF(rx, 12, 130, 32), _paused ? "RUN" : "PAUSE", () => _paused = !_paused, selected: _paused);
+    }
+
+    void DrawSidebar()
+    {
+        float y = TopH;
+        _b.Rect(0, y, SideW, _H - TopH - BottomH, Theme.Panel);
+        _b.Rect(SideW - 1, y, 1, _H - TopH - BottomH, Theme.PanelEdge);
+        float x = 18, w = SideW - 36;
+        y += 14;
+
+        // tools
+        int nTools = Level.Sandbox ? 6 : 4;
+        float bw = (w - 6 * 2) / 3;
+        for (int i = 0; i < nTools; i++)
+        {
+            var t = (Tool)i;
+            var r = new RectF(x + i % 3 * (bw + 6), y + i / 3 * 38, bw, 32);
+            Button(r, ToolNames[i], () => _tool = t, selected: _tool == t);
+            _b.Text((i + 1).ToString(), r.X + 5, r.Y + 4, 1, Theme.Dim);
+        }
+        y += (nTools + 2) / 3 * 38 + 10;
+
+        // the gate legend: a small gate and what each output means
+        {
+            float gz = 34;
+            var gp = new Vector2(x + gz, y + gz * 0.95f);
+            float savedZoom = _zoom;
+            _zoom = gz;
+            DrawGate(default, gp, _rot, -1, 1);
+            _zoom = savedZoom;
+            float tx = x + gz * 2 + 14;
+            _b.Text($"THE GATE (R: rotate, now {_rot * 60})", tx, y, 1, Theme.Dim2);
+            string[] lines = ["00 = not A and not B", "01 = not A and B", "10 = A and not B", "11 = A and B"];
+            for (int i = 0; i < 4; i++) _b.Text(lines[i], tx, y + 16 + i * 13, 1, Theme.Text);
+            y += gz * 2 + 10;
+        }
+
+        // the level
+        var save = _save.For(Level.Id);
+        string head = Level.Sandbox ? "SANDBOX" : Level.Name;
+        _b.Text(head, x, y, 2, save.Solved ? Theme.Pass : Theme.Text);
+        y += 22;
+        string stats = Level.Sandbox
+            ? $"GATES: {_board.GateCount}"
+            : $"GATES: {_board.GateCount}  PAR: {Level.Par}  BEST: {(save.Best > 0 ? save.Best.ToString() : "-")}";
+        _b.Text(stats, x, y, 1, Theme.Dim2);
+        y += 18;
+        foreach (var line in Batch2D.Wrap(Level.Description, w, 1))
+        {
+            _b.Text(line, x, y, 1, Theme.Text);
+            y += 12;
+        }
+        y += 8;
+
+        if (Level.Sandbox) { DrawSandboxIo(x, y, w); return; }
+
+        // the truth table
+        var lv = Level;
+        float colW = 34;
+        float rowH = 18;
+        int nIn = lv.Inputs.Length, nOut = lv.Outputs.Length;
+        float bottom = _H - BottomH - 10;
+        _b.Text(lv.Sequential ? "TESTS (in order, state kept)" : "TESTS (click a row to try it)", x, y, 1, Theme.Dim2);
+        y += 14;
+        for (int i = 0; i < nIn; i++) _b.Text(Fit(lv.Inputs[i]), x + 6 + i * colW, y, 1, Theme.Accent);
+        for (int o = 0; o < nOut; o++) _b.Text(Fit(lv.Outputs[o]), x + 16 + (nIn + o) * colW, y, 1, Theme.Warn);
+        y += 14;
+        for (int r = 0; r < lv.Tests.Count && y + rowH <= bottom; r++)
+        {
+            var row = new RectF(x, y, w, rowH - 2);
+            bool hover = row.Contains(_mouse);
+            if (r == _selRow || hover) _b.Rect(row.X, row.Y, row.W, row.H, r == _selRow ? Theme.RowHi : Theme.RowHover);
+            var t = lv.Tests[r];
+            for (int i = 0; i < nIn; i++) _b.Text(t.In[i] ? "1" : "0", x + 6 + i * colW, y + 4, 1, Theme.Text);
+            for (int o = 0; o < nOut; o++) _b.Text(t.Out[o] ? "1" : "0", x + 16 + (nIn + o) * colW, y + 4, 1, Theme.Text);
+            if (_results is not null)
+            {
+                var res = _results[r];
+                var (label, col) = res switch
+                {
+                    RowResult.Pass => ("PASS", Theme.Pass),
+                    RowResult.Unstable => ("UNSTABLE", Theme.Warn),
+                    _ => ("FAIL", Theme.Fail),
+                };
+                _b.Text(label, x + w - Batch2D.TextWidth(label, 1) - 6, y + 4, 1, col);
+            }
+            _rowRects.Add((row, r));
+            y += rowH;
+        }
+    }
+
+    static string Fit(string s) => s.Length > 5 ? s[..5] : s;
+
+    void DrawSandboxIo(float x, float y, float w)
+    {
+        _b.Text("INPUTS (click to toggle)", x, y, 1, Theme.Dim2);
+        y += 16;
+        for (int i = 0; i < _inputs.Length; i++)
+        {
+            int k = i;
+            var r = new RectF(x + i % 6 * 54, y + i / 6 * 30, 50, 26);
+            Button(r, $"I{i}:{(_inputs[i] ? 1 : 0)}", () => _inputs[k] = !_inputs[k], selected: _inputs[i], scale: 1);
+        }
+        y += (_inputs.Length + 5) / 6 * 30 + 10;
+        _b.Text("OUTPUTS", x, y, 1, Theme.Dim2);
+        y += 16;
+        for (int o = 0; o < _outputCount; o++)
+        {
+            bool on = _comp.Netlist.OutputNets[o] >= 0 && _sim.NetVal[_comp.Netlist.OutputNets[o]];
+            float bx = x + o % 6 * 54, by = y + o / 6 * 30;
+            _b.RoundRect(bx, by, 50, 26, 5, on ? Theme.On : Theme.Button);
+            _b.TextCentered($"O{o}:{(on ? 1 : 0)}", bx + 25, by + 13, 1, on ? Theme.Bg : Theme.Text);
+        }
+    }
+
+    void DrawStatusBar()
+    {
+        float y = _H - BottomH;
+        _b.Rect(0, y, _W, BottomH, Theme.Panel);
+        _b.Rect(0, y, _W, 1, Theme.PanelEdge);
+        string speed = $"{(_paused ? "PAUSED" : "RUNNING")}  {Speeds[_speedIdx]} STEPS/S  ([ ] speed, space pause, . step)";
+        _b.Text(speed, _W - Batch2D.TextWidth(speed, 1) - 14, y + 11, 1, Theme.Dim);
+        _b.Text(HoverInfo(), 14, y + 11, 1, Theme.Dim2);
+    }
+
+    string HoverInfo()
+    {
+        if (!OverBoard(out var h)) return "Left drag: paint a linked wire  Right drag: erase  Middle drag / arrows: pan  Wheel: zoom  Home: fit  L: levels  T: test";
+        var c = _board.Get(h);
+        if (c is null) return _board.InBounds(h) ? "Empty" : "Off the board";
+        switch (c.Kind)
+        {
+            case CellKind.Wire: return $"Wire: {(NetOn(_comp.CellNet[h]) ? "ON" : "off")}";
+            case CellKind.Cross: return "Crossing: links on opposite sides pass straight through, apart from the others (click with CROSS to make it a wire)";
+            case CellKind.In: return $"Input {TerminalName(c)}: click to toggle";
+            case CellKind.Out: return $"Output {TerminalName(c)}: {(NetOn(_comp.CellNet[h]) ? "ON" : "off")}";
+            case CellKind.Gate:
+            {
+                int side = Hex.SideToward(ToBoard(_mouse) - h.Center);
+                int pin = GatePins.PinOnSide(side, c.Rot);
+                int gi = _comp.GateIndex[h];
+                bool on = GatePins.IsOutput(pin) ? _sim.GateOut[gi * 4 + pin - 2] : NetOn(_comp.Netlist.Gates[gi][pin]);
+                return $"Gate pin {GatePins.Labels[pin]} ({GatePins.LongNames[pin]}): {(on ? "ON" : "off")}   R: rotate";
+            }
+        }
+        return "";
+    }
+
+    void DrawLevelMenu()
+    {
+        _b.Rect(0, 0, _W, _H, new Color4(0, 0, 0, 0.65f));
+        float pw = 560, rowH = 40;
+        float ph = 80 + (_levels.Count + 1) * (rowH + 6);
+        float px = (_W - pw) / 2, py = MathF.Max(20, (_H - ph) / 2);
+        _b.RoundRect(px, py, pw, ph, 10, Theme.Panel);
+        _b.RoundRectOutline(px, py, pw, ph, 10, 1, Theme.PanelEdge);
+        _b.Text("LEVELS", px + 24, py + 22, 3, Theme.Accent);
+        float y = py + 66;
+        for (int i = 0; i < _levels.Count; i++)
+        {
+            int k = i;
+            var lv = _levels[i];
+            var s = _save.For(lv.Id);
+            var r = new RectF(px + 24, y, pw - 48, rowH);
+            bool hover = r.Contains(_mouse);
+            _b.RoundRect(r.X, r.Y, r.W, r.H, 5, i == _li ? Theme.ButtonSel : hover ? Theme.ButtonHi : Theme.Button);
+            _b.Text($"{i + 1}. {lv.Name}", r.X + 14, r.Y + 13, 2, s.Solved ? Theme.Pass : Theme.Text);
+            string right = s.Solved ? $"BEST {s.Best} / PAR {lv.Par}" : $"PAR {lv.Par}";
+            _b.Text(right, r.X + r.W - Batch2D.TextWidth(right, 1) - 14, r.Y + 17, 1, Theme.Dim2);
+            _buttons.Add((r, () => SwitchTo(k)));
+            y += rowH + 6;
+        }
+        var sr = new RectF(px + 24, y, pw - 48, rowH);
+        Button(sr, "SANDBOX", () => SwitchTo(-1), selected: _li < 0);
+    }
+
+    void DrawToast()
+    {
+        if (_toastT <= 0 || _toast == "") return;
+        float a = (float)Math.Min(1, _toastT * 2);
+        float tw = Batch2D.TextWidth(_toast, 2) + 40;
+        var area = Area;
+        float x = area.X + (area.W - tw) / 2, y = area.Y + 16;
+        _b.RoundRect(x, y, tw, 40, 8, Theme.Panel.WithAlpha(0.95f * a));
+        _b.RoundRectOutline(x, y, tw, 40, 8, 2, _toastColor.WithAlpha(a));
+        _b.TextCentered(_toast, x + tw / 2, y + 20, 2, _toastColor.WithAlpha(a));
+    }
+}
