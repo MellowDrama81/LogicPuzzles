@@ -771,10 +771,10 @@ public sealed class Game
         return new RectF(_gx + x * _t, _gy + y * _t, TileBoard.DispW * _t, TileBoard.DispH * _t);
     }
 
-    /// <summary>A puzzle's display: a fixed box on the board, with the outputs' pins above and below it.</summary>
-    RectF PuzzleDisplayRect()
+    /// <summary>A puzzle's display k: a fixed box on the board, with its outputs' pins below it.</summary>
+    RectF PuzzleDisplayRect(int k)
     {
-        var (x, y) = _tiles.PuzzleDisplay;
+        var (x, y) = _tiles.PuzzleDisplays[k];
         return new RectF(_gx + x * _t, _gy + y * _t, TileBoard.DispW * _t, TileBoard.DispH * _t);
     }
 
@@ -2124,7 +2124,7 @@ public sealed class Game
     {
         _b.RoundRect(r.X, r.Y, r.W, r.H, 8, hover ? Theme.ButtonHi : Theme.Panel);
         _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 8, 2, edge ?? Theme.PanelEdge);
-        // pin names just inside the top and bottom edges, under / over their pins
+        // pin names just inside the edge their pins are on (the bottom)
         float cell = r.W / TileBoard.DispW;
         float ls = Math.Clamp(cell * 0.6f / 7, 0.8f, 1.6f);
         for (int k = 0; k < TileBoard.DispPins; k++)
@@ -2174,21 +2174,35 @@ public sealed class Game
     void DrawPuzzleDisplay(int matchRow)
     {
         bool[]? want = matchRow >= 0 && matchRow < Level.Tests.Count ? Level.Tests[matchRow].Out : null;
-        Color4? edge = null;
-        if (want is not null)
+        bool all = true;
+        int n = _tiles.PuzzleDisplays.Length;
+        for (int d = 0; d < n; d++)
         {
-            bool all = true;
-            for (int o = 0; o < want.Length && o < _c.OutputDrivers.Length; o++) all &= _c.OutputValue(o) == want[o];
-            edge = all ? Theme.Pass : Theme.Fail;
+            int o0 = d * TileBoard.DispPins;
+            bool[]? w = want?.Skip(o0).Take(TileBoard.DispPins).ToArray();
+            Color4? edge = null;
+            if (w is not null)
+            {
+                bool ok = true;
+                for (int k = 0; k < w.Length && o0 + k < _c.OutputDrivers.Length; k++) ok &= _c.OutputValue(o0 + k) == w[k];
+                edge = ok ? Theme.Pass : Theme.Fail;
+                all &= ok;
+            }
+            DrawDisplay(PuzzleDisplayRect(d), k => _c.OutputValue(o0 + k), w, false, edge);
         }
-        var r = PuzzleDisplayRect();
-        DrawDisplay(r, k => _c.OutputValue(k), want, false, edge);
         if (want is not null)
         {
-            // the wanted digit, outside the board's right edge beside the display (wires use the cells around it)
-            float x = _gx + _tiles.Width * _t + 12, h = MathF.Min(r.H * 0.5f, 90), w = h * 0.55f;
-            _b.Text("WANT", x, r.Y, 1.5f, edge!.Value);
-            DrawSegments(x, r.Y + 16, w, h, k => want[k], null);
+            // the wanted number, outside the board's right edge beside the displays (wires use the cells around them)
+            var r = PuzzleDisplayRect(0);
+            // n digits take h * (0.55n + 0.45(n-1)); shrink them to the room between the board and the sidebar
+            float x = _gx + _tiles.Width * _t + 12, room = _board.Right - 8 - x;
+            float h = MathF.Max(0, MathF.Min(MathF.Min(r.H * 0.5f, 90), room / (n - 0.45f))), w = h * 0.55f;
+            _b.Text("WANT", x, r.Y, 1.5f, all ? Theme.Pass : Theme.Fail);
+            for (int d = 0; d < n; d++)
+            {
+                int o0 = d * TileBoard.DispPins;
+                DrawSegments(x + d * (w + 0.45f * h), r.Y + 16, w, h, k => want[o0 + k], null);
+            }
         }
     }
 
@@ -2507,12 +2521,20 @@ public sealed class Game
         }
         float sepX = cx + 2;
         cx += 14;
-        foreach (var name in lv.Outputs)
+        // several displays: one column with the number they should show, as 16+ segment columns won't fit
+        bool shows = lv.Display && lv.Outputs.Length > TileBoard.DispPins;
+        if (shows)
         {
-            float cw = MathF.Max(Batch2D.TextWidth(name, s), 12) + 12;
-            cols.Add((name, cx, cw, true));
-            cx += cw;
+            cols.Add(("SHOWS", cx, Batch2D.TextWidth("SHOWS", s) + 12, true));
+            cx += cols[^1].W;
         }
+        else
+            foreach (var name in lv.Outputs)
+            {
+                float cw = MathF.Max(Batch2D.TextWidth(name, s), 12) + 12;
+                cols.Add((name, cx, cw, true));
+                cx += cw;
+            }
         // screens a row checks: a column with a thumbnail of each wanted picture
         int scrCol = -1;
         if (lv.Tests.Any(t => t.Screens is not null))
@@ -2564,6 +2586,12 @@ public sealed class Game
                                 if (pic[pr][pc] == '1') _b.Rect(tx + pc * px, y + pr * px, px, px, Theme.Text);
                         tx += pw * px + 6;
                     }
+                    continue;
+                }
+                if (shows && col.IsOut)
+                {
+                    string num = Levels.ShownNumber(row.Out);
+                    _b.Text(num, col.X + (Batch2D.TextWidth(col.Name, s) - Batch2D.TextWidth(num, s)) / 2, y, s, Theme.Text);
                     continue;
                 }
                 bool v = col.IsOut ? row.Out[oi++] : row.In[ii++];
@@ -2634,7 +2662,7 @@ public sealed class Game
                 : $"Drop the {(_dragOut ? "output" : "input")} on the grid; its pin faces {(_dragOut ? "left" : "right")}. Esc cancels.";
         if (_dispDragging)
             return _dispNew
-                ? "Drop the display on the grid: pins F A G B on top, E D C DP below. Displays can stand side by side. Esc cancels."
+                ? "Drop the display on the grid: its pins A B C D E F G DP are along the bottom. Displays can stand side by side. Esc cancels."
                 : "Moving a display. Wires under its box are cleared (amber outline). Drop on the palette to remove it. Esc cancels.";
         if (_showChips) return "Click a chip to place it. Esc closes.";
         if (_placingChip is { } placing)
@@ -2656,7 +2684,7 @@ public sealed class Game
         if (_paletteScreen.Contains(_mouse))
             return "Drag a pixel screen onto the grid: while WE is 1 it sets the pixel at the address to D. It can't be read back. [ ] width, - = height.";
         if (_paletteDisp.Contains(_mouse))
-            return "Drag an 8-segment display onto the grid. Pins F A G B on top, E D C DP below, so displays can stand side by side. Right-click one to remove it.";
+            return "Drag an 8-segment display onto the grid. Its pins A B C D E F G DP are along the bottom, so displays can stand side by side. Right-click one to remove it.";
         if (_paletteIn.Contains(_mouse) || _paletteOut.Contains(_mouse))
             return "Drag an input or output onto the grid. Right-click one to remove it.";
         if (_palette.Contains(_mouse))
@@ -2677,7 +2705,7 @@ public sealed class Game
                 return $"Input {InName(p.Index)} = {(_c.Inputs[p.Index] ? 1 : 0)}. Click to toggle, drag to paint a wire.";
             case PinKind.LevelOut:
                 return _tiles.DisplayOutputs
-                    ? $"Display segment {OutName(p.Index)}. Paint a wire to it from a gate output; the test table shows which segments each number lights."
+                    ? $"Display segment {OutName(p.Index)} = {(_c.OutputValue(p.Index) ? 1 : 0)}. Paint a wire to it from a gate output; the test table shows which segments each number lights."
                     : $"Output {OutName(p.Index)}. Paint a wire to it from a gate output.";
             case PinKind.DisplayIn:
                 return $"Display pin {TileBoard.SegmentNames[p.Pin]} = {(DisplaySegment(p.Index, p.Pin) ? 1 : 0)}. Paint a wire to it to light that segment.";

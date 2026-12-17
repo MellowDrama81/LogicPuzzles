@@ -141,6 +141,33 @@ public static class Levels
     static bool[] Segments(int digit, bool dp = false) =>
         Enumerable.Range(0, 7).Select(s => (Digits[digit] >> (6 - s) & 1) != 0).Append(dp).ToArray();
 
+    /// <summary>What a row of display outputs (8 per display) shows, one character per display ('?' for no digit).</summary>
+    public static string ShownNumber(bool[] outs)
+    {
+        var sb = new System.Text.StringBuilder();
+        for (int o = 0; o + 8 <= outs.Length; o += 8)
+        {
+            int bits = 0;
+            for (int s = 0; s < 7; s++) bits = (bits << 1) | (outs[o + s] ? 1 : 0);
+            int digit = Array.IndexOf(Digits, bits);
+            sb.Append(bits == 0 ? ' ' : digit >= 0 ? (char)('0' + digit) : '?');
+            if (outs[o + 7]) sb.Append('.');
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>Clock rows for a counter shown on displays: starts at 0 with CLK low, then each rising edge counts up.</summary>
+    static List<TestRow> CountRows(int modulo, int edges, Func<int, bool[]> show)
+    {
+        var rows = new List<TestRow> { new([false], show(0)) };
+        for (int k = 1; k <= edges; k++)
+        {
+            rows.Add(new TestRow([true], show(k % modulo)));
+            if (k < edges) rows.Add(new TestRow([false], show(k % modulo)));
+        }
+        return rows;
+    }
+
     /// <summary>The picture in the MIRROR puzzle's ROM: an F, so flipping it shows.</summary>
     static readonly string[] MirrorPicture = ["1110", "1000", "1100", "1000"];
 
@@ -327,6 +354,16 @@ public static class Levels
             Description = "Q1 Q0 is a 2-bit number that goes up by one on every rising edge of CLK, wrapping from 3 back to 0.",
             Inputs = ["CLK"], Outputs = ["Q1", "Q0"], Cols = 4, Rows = 3, Par = 4, Width = 32, Height = 23, Sequential = true,
             Tests = Sequence("0>00", "1>01", "0>01", "1>10", "0>10", "1>11", "0>11", "1>00", "0>00", "1>01"),
+        },
+        new Level
+        {
+            Id = "count20", Name = "TWO-DIGIT COUNTER",
+            Description = "Count CLK's rising edges on the two displays: 00, 01, 02 ... 19, then back to 00. Show the tens digit as 0 or 1 on the left display, the ones digit on the right; keep both decimal points off.\n\nThe displays start at 00 with CLK at 0, and every gate starts at 0.\n\nThe outputs are T.. for the tens display and U.. for the ones; the test table shows the number each row wants.",
+            Inputs = ["CLK"],
+            Outputs = ["TA", "TB", "TC", "TD", "TE", "TF", "TG", "TDP", "UA", "UB", "UC", "UD", "UE", "UF", "UG", "UDP"],
+            Display = true, Sequential = true,
+            Cols = 6, Rows = 4, Par = 21, Width = 76, Height = 46,
+            Tests = CountRows(20, 21, n => Segments(n / 10).Concat(Segments(n % 10)).ToArray()),
         },
         new Level
         {

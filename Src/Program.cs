@@ -74,6 +74,16 @@ static partial class SelfTest
         // NOT C1 and NOT C0 address the screen's column, so column c of the ROM lands in column 3 - c
         ["mirror"] = ["0: A=i2 W=1", "1: A=i3 W=1", "b0: R1=i0 R0=i1 C1=i2 C0=i3", "b1: R1=i0 R0=i1 C1=g0 C0=g1 D=r0 WE=i4"],
         ["counter"] = ["0: A=i0 B=g1 W=1 Y=g0 Z=g0", "1: A=i0 W=g1 Y=g0", "2: A=g1 B=g3 W=g2 X=g2 Y=1", "3: A=g1 W=g2 Y=g3", "o0=g3", "o1=g1"],
+        // ones: a 5-stage Johnson counter q0..q4 = g5..g9 (masters g0..g4, D0 = !q4) cycles through 10 states;
+        // tens: a flip-flop clocked by q4 falling (9 -> 0) that holds NOT tens in g11, which lights A D E F of a 0
+        ["count20"] = ["0: A=i0 B=g9 W=1 Y=g0 Z=g0", "1: A=i0 W=g5 Y=g1", "2: A=i0 W=g6 Y=g2", "3: A=i0 W=g7 Y=g3", "4: A=i0 W=g8 Y=g4",
+                       "5: A=i0 W=g5 Y=g0", "6: A=i0 W=g6 Y=g1", "7: A=i0 W=g7 Y=g2", "8: A=i0 W=g8 Y=g3", "9: A=i0 W=g9 Y=g4",
+                       "10: A=g9 W=g10 Y=g11", "11: A=g9 B=g10 W=1 Y=g11 Z=g11", "12: W=1",
+                       "13: A=g5 B=g8 W=1 X=1 Y=g6 Z=g9", "14: A=g6 B=g9 W=1 X=1 Y=1", "15: A=g5 B=g6 W=1 X=1 Y=1 Z=g7",
+                       "16: A=g5 B=g7 W=g9 X=g6 Y=g6 Z=1", "17: A=g5 B=g8 W=1 X=g16 Y=g6 Z=g9", "18: A=g5 B=g6 W=g7 Y=1 Z=g7",
+                       "19: A=g9 B=g18 W=1 Y=g8", "20: A=g5 B=g7 W=1 X=g6 Z=g8",
+                       "o0=g11", "o1=g12", "o2=g12", "o3=g11", "o4=g11", "o5=g11",
+                       "o8=g13", "o9=g14", "o10=g15", "o11=g17", "o12=g19", "o13=g20", "o14=g16"],
     };
 
     public static int Run()
@@ -372,11 +382,11 @@ static partial class SelfTest
             db.PlaceTerminal(false, 0, 10, 10);                         // input pin cell (10,10)
             int d = db.FreeDisplaySlot();
             Check(db.CanPlaceDisplay(d, 16, 9, 1, 1), "display: fits in free space");
-            db.PlaceDisplay(d, 16, 9);                                  // box x 16..24, y 9..21; pins F A G B at y 8, E D C DP at y 22
+            db.PlaceDisplay(d, 16, 9);                                  // box x 16..32, y 9..21; pins A B C .. DP at x 17, 19, 21 .. 31, y 22
             Check(!db.CanPlaceDisplay(db.FreeDisplaySlot(), 18, 12, 1, 1) && !db.Paintable(17, 15), "display: its box blocks cells and other displays");
             Check(db.CanPlaceDisplay(db.FreeDisplaySlot(), 16 + TileBoard.DispW, 9, 1, 1), "display: a second one fits right beside it (multi-digit numbers)");
-            Paint(db, (10, 10), (13, 10), (13, 6), (19, 6), (19, 8));   // input -> segment A, from above
-            Paint(db, (12, 10), (12, 24), (21, 24), (21, 22));          // ...and C, from below
+            Paint(db, (10, 10), (13, 10), (13, 24), (21, 24), (21, 22)); // input -> segment C, from below
+            Paint(db, (17, 24), (17, 22));                               // ...and A, branching off it
             db.Compile(dc);
             Check(db.DisplayDrivers[d][0] == Node.Input(0) && db.DisplayDrivers[d][2] == Node.Input(0) && db.DisplayDrivers[d][1].IsNone,
                 "display: wires reach pins A and C, B is unwired");
@@ -392,14 +402,20 @@ static partial class SelfTest
             db.Compile(dc);
             Check(db.PlacedDisplays == 0 && db.Paintable(17, 15), "display: removing it frees its cells");
 
-            // a puzzle display: the level's 8 outputs are a fixed display's pins, on the board above and below its box
+            // a puzzle display: the level's 8 outputs are a fixed display's pins, on the board below its box
             var lvd = Levels.All().First(l => l.Display);
             var pb = new TileBoard(lvd.Cols, lvd.Rows, lvd.Gap, lvd.Inputs.Length, lvd.Outputs.Length, lvd.Width, lvd.Height, displayOutputs: true);
-            var (bx, by) = pb.PuzzleDisplay;
+            var (bx, by) = pb.PuzzleDisplays[0];
             var pins = Enumerable.Range(0, 8).Select(o => pb.PinCell(new PinRef(PinKind.LevelOut, o))).ToArray();
-            Check(pb.DisplayOutputs && pins.All(q => pb.Paintable(q.X, q.Y) && (q.Y == by - 1 || q.Y == by + TileBoard.DispH)) &&
+            Check(pb.DisplayOutputs && pins.All(q => pb.Paintable(q.X, q.Y) && q.Y == by + TileBoard.DispH) &&
                   pins.Select(q => (q.X, q.Y)).Distinct().Count() == 8 && !pb.Paintable(bx + 2, by + 2),
-                "display puzzle: its outputs are pins above and below a fixed display box on the board");
+                "display puzzle: its outputs are pins below a fixed display box on the board");
+            var lv2 = Levels.All().First(l => l.Display && l.Outputs.Length == 2 * TileBoard.DispPins);
+            var pb2 = new TileBoard(lv2.Cols, lv2.Rows, lv2.Gap, lv2.Inputs.Length, lv2.Outputs.Length, lv2.Width, lv2.Height, displayOutputs: true);
+            var pins2 = Enumerable.Range(0, 16).Select(o => pb2.PinCell(new PinRef(PinKind.LevelOut, o))).ToArray();
+            Check(pb2.PuzzleDisplays.Length == 2 && pb2.PuzzleDisplays[1].X == pb2.PuzzleDisplays[0].X + TileBoard.DispW &&
+                  pins2.Select(q => (q.X, q.Y)).Distinct().Count() == 16 && pins2.All(q => pb2.Paintable(q.X, q.Y)),
+                "display puzzle: two displays stand side by side, tens on the left, with 16 separate pins");
         }
 
         // copy and paste: a gate with fixed pins, wires and a crossing come out the same somewhere else

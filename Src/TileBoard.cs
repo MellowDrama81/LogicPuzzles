@@ -47,26 +47,29 @@ sealed class TileBoard
     static int ChipOwner(int k) => -4_000_000 - k;
 
     /// <summary>
-    /// An 8-segment display (7 segments and a decimal point): a box DispW x DispH cells. Its eight pins are on its
-    /// top and bottom edges, two cells apart, so displays can stand side by side to show a number of several
-    /// digits. Top, left to right: F A G B (the upper segments); bottom: E D C DP. On a puzzle it is the level's 8
-    /// outputs, fixed on the board (see <see cref="DisplayOutputs"/>); in the sandbox the player places displays.
+    /// An 8-segment display (7 segments and a decimal point): a box DispW x DispH cells. Its eight pins are all on its
+    /// bottom edge, two cells apart, left to right A B C D E F G DP, so every wire comes from the same side and
+    /// displays can stand side by side to show a number of several digits. On a puzzle it is the level's 8
+    /// outputs (or 16 for two displays, and so on), fixed on the board (see <see cref="DisplayOutputs"/>); in the sandbox the player places displays.
     /// </summary>
-    public const int DispW = 9, DispH = 13, DispPins = 8;
+    public const int DispW = 17, DispH = 13, DispPins = 8;
     public static readonly string[] SegmentNames = ["A", "B", "C", "D", "E", "F", "G", "DP"];
-    /// <summary>Where segment k's pin is: on the top edge or the bottom one, and which of the four pin columns.</summary>
+    /// <summary>Where segment k's pin is: on the top edge or the bottom one, and which pin column (all on the bottom, in order).</summary>
     public static readonly (bool Top, int Col)[] SegmentPin =
-        [(true, 1), (true, 3), (false, 2), (false, 1), (false, 0), (true, 0), (true, 2), (false, 3)];
+        [(false, 0), (false, 1), (false, 2), (false, 3), (false, 4), (false, 5), (false, 6), (false, 7)];
     /// <summary>Segment k's pin cell for a display box whose top-left is (x,y), and the side facing the box.</summary>
     public static (int X, int Y, byte Side) DisplayPinCell(int x, int y, int k)
     {
         var (top, col) = SegmentPin[k];
         return (x + 1 + 2 * col, top ? y - 1 : y + DispH, top ? S : N);
     }
-    /// <summary>The level's outputs are one display's segments, at a fixed place on the board (<see cref="PuzzleDisplay"/>).</summary>
+    /// <summary>The level's outputs are the segments of displays at fixed places on the board (<see cref="PuzzleDisplays"/>).</summary>
     public readonly bool DisplayOutputs;
-    /// <summary>A puzzle display's box top-left cell: near the board's right edge, centred vertically.</summary>
-    public (int X, int Y) PuzzleDisplay { get; }
+    /// <summary>
+    /// Each puzzle display's box top-left cell: side by side, the last two cells in from the board's right edge,
+    /// two cells down from its top. Display k shows outputs 8k..8k+7, so the first display is the leftmost digit.
+    /// </summary>
+    public (int X, int Y)[] PuzzleDisplays { get; } = [];
     /// <summary>Each placed display's box top-left cell in world coordinates, or null when it isn't on the board.</summary>
     (int X, int Y)?[] _dispPos = [];
     /// <summary>What each display pin reads after <see cref="Compile"/>: [display][segment].</summary>
@@ -141,7 +144,7 @@ sealed class TileBoard
             _blocks.Add(new BoardBlock { Mem = mem, Pos = (lb.X, lb.Y), Locked = true });
         }
         FreeTerminals = freeTerminals && infinite;
-        DisplayOutputs = displayOutputs && outputs == DispPins && !infinite;
+        DisplayOutputs = displayOutputs && outputs > 0 && outputs % DispPins == 0 && !infinite;
         Cols = cols;
         Rows = rows;
         Gap = gap;
@@ -160,11 +163,14 @@ sealed class TileBoard
         _defaultOut = Enumerable.Range(0, outputs).Select(o => (w - 1, outRows[o])).ToArray();
         if (DisplayOutputs)
         {
-            // the outputs are the pin cells of a display on the board, two cells in from the right edge
-            PuzzleDisplay = (w - 2 - DispW, (h - DispH) / 2);
+            // the outputs are the pin cells of displays on the board, side by side two cells in from the right edge and
+            // the top, so the wires to their pins (all on the bottom) have most of the board's height to fan out in
+            int n = outputs / DispPins;
+            PuzzleDisplays = Enumerable.Range(0, n).Select(k => (w - 2 - (n - k) * DispW, 2)).ToArray();
             _defaultOut = Enumerable.Range(0, outputs).Select(o =>
             {
-                var (x, y, _) = DisplayPinCell(PuzzleDisplay.X, PuzzleDisplay.Y, o);
+                var (bx, by) = PuzzleDisplays[o / DispPins];
+                var (x, y, _) = DisplayPinCell(bx, by, o % DispPins);
                 return (x, y);
             }).ToArray();
         }
@@ -867,7 +873,7 @@ sealed class TileBoard
             for (int d = 0; d < _dispPos.Length; d++)
                 if (_dispPos[d] is { } p) BlockRect((p.X - OX, p.Y - OY, DispW, DispH), DispOwner(d));
         }
-        if (DisplayOutputs) BlockRect((PuzzleDisplay.X, PuzzleDisplay.Y, DispW, DispH), OutOwner(0));
+        foreach (var (px, py) in PuzzleDisplays) BlockRect((px, py, DispW, DispH), OutOwner(0));
         for (int b = 0; b < _blocks.Count; b++)
             if (_blocks[b].Pos is { } p)
             {
@@ -1195,7 +1201,8 @@ sealed class TileBoard
             case PinKind.LevelIn:
                 return p.Index < _inPos.Length && _inPos[p.Index] is { } i ? (i.X - OX, i.Y - OY, W) : (-1, -1, (byte)0);
             case PinKind.LevelOut:
-                if (DisplayOutputs) return DisplayPinCell(PuzzleDisplay.X, PuzzleDisplay.Y, p.Index);
+                if (DisplayOutputs && p.Index / DispPins < PuzzleDisplays.Length)
+                    return DisplayPinCell(PuzzleDisplays[p.Index / DispPins].X, PuzzleDisplays[p.Index / DispPins].Y, p.Index % DispPins);
                 return p.Index < _outPos.Length && _outPos[p.Index] is { } o ? (o.X - OX, o.Y - OY, E) : (-1, -1, (byte)0);
             case PinKind.DisplayIn:
                 return p.Index < _dispPos.Length && _dispPos[p.Index] is { } dp ? DisplayPinCell(dp.X - OX, dp.Y - OY, p.Pin) : (-1, -1, (byte)0);
@@ -1441,7 +1448,7 @@ sealed class TileBoard
         foreach (var (gx, gy) in GatePos)
             if (gx >= 0) Add(gx - 1, gy - 1, gx + Body, gy + Body);
         foreach (var p in _dispPos)
-            if (p is { } q) Add(q.X - OX, q.Y - OY - 1, q.X - OX + DispW - 1, q.Y - OY + DispH);
+            if (p is { } q) Add(q.X - OX, q.Y - OY, q.X - OX + DispW - 1, q.Y - OY + DispH);
         foreach (var blk in _blocks)
             if (blk.Pos is { } q)
             {
