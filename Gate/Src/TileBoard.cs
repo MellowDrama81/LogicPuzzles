@@ -52,7 +52,7 @@ sealed class TileBoard
     /// displays can stand side by side to show a number of several digits. On a puzzle it is the level's 8
     /// outputs (or 16 for two displays, and so on), fixed on the board (see <see cref="DisplayOutputs"/>); in the sandbox the player places displays.
     /// </summary>
-    public const int DispW = 17, DispH = 13, DispPins = 8;
+    public const int DispW = 17, DispH = 27, DispPins = 8;
     public static readonly string[] SegmentNames = ["A", "B", "C", "D", "E", "F", "G", "DP"];
     /// <summary>Where segment k's pin is: on the top edge or the bottom one, and which pin column (all on the bottom, in order).</summary>
     public static readonly (bool Top, int Col)[] SegmentPin =

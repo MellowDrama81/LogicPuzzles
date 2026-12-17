@@ -286,7 +286,7 @@ public static class Levels
             Id = "digit", Name = "DIGIT DISPLAY",
             Description = "B1 B0 form a 2-bit number from 0 to 3. Show it on the display.\n\nEach segment is an output: A on top, then clockwise B, C, D, E, F, and G across the middle. DP is the decimal point; keep it off. The upper segments' pins (F A G B) are above the display, the others (E D C DP) below.\n\nA gate with no wired inputs outputs W, so it can hold a segment on.",
             Inputs = ["B1", "B0"], Outputs = ["A", "B", "C", "D", "E", "F", "G", "DP"], Display = true,
-            Cols = 3, Rows = 2, Par = 5, Width = 44, Height = 27,
+            Cols = 3, Rows = 2, Par = 5, Width = 44, Height = 41,
             Tests = Truth(2, i => Segments(Num(i[0], i[1]))),
         },
         new Level
@@ -364,7 +364,7 @@ public static class Levels
             Inputs = ["CLK"],
             Outputs = ["TA", "TB", "TC", "TD", "TE", "TF", "TG", "TDP", "UA", "UB", "UC", "UD", "UE", "UF", "UG", "UDP"],
             Display = true, Sequential = true,
-            Cols = 6, Rows = 4, Par = 21, Width = 76, Height = 46,
+            Cols = 6, Rows = 4, Par = 21, Width = 76, Height = 60,
             Tests = CountRows(20, 21, n => Segments(n / 10).Concat(Segments(n % 10)).ToArray()),
         },
         new Level

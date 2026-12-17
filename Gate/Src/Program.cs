@@ -329,7 +329,7 @@ static partial class SelfTest
 
         // free terminals: placed by the player, wired like anything else, saved by world position
         {
-            var fb = new TileBoard(8, 8, 4, 1, 1, 40, 28, infinite: true, freeTerminals: true);
+            var fb = new TileBoard(8, 8, 4, 1, 1, 40, 44, infinite: true, freeTerminals: true);
             var fc = new Circuit(8, 8, 1, 1);
             Check(!fb.IsTerminalPlaced(false, 0) && fb.FreeTerminalSlot(false) == 0 && fb.FreeTerminalSlot(true) == 0,
                 "free terminals: start off the board");
@@ -354,7 +354,7 @@ static partial class SelfTest
 
             var tin = fb.SerializeTerminals(false);
             var tout = fb.SerializeTerminals(true);
-            var fb2 = new TileBoard(8, 8, 4, 1, 1, 40, 28, infinite: true, freeTerminals: true);
+            var fb2 = new TileBoard(8, 8, 4, 1, 1, 40, 44, infinite: true, freeTerminals: true);
             fb2.LoadTerminals(tin, tout);
             fb2.LoadGates(fb.SerializeGates(), 1, 1);
             fb2.Load(fb.Serialize());
@@ -377,21 +377,22 @@ static partial class SelfTest
 
         // sandbox displays: placed like terminals, their eight pins read whatever wire reaches them, saved by world cell
         {
-            var db = new TileBoard(8, 8, 4, 1, 1, 40, 28, infinite: true, freeTerminals: true);
+            var db = new TileBoard(8, 8, 4, 1, 1, 40, 44, infinite: true, freeTerminals: true);
             var dc = new Circuit(8, 8, 1, 1);
             db.PlaceTerminal(false, 0, 10, 10);                         // input pin cell (10,10)
             int d = db.FreeDisplaySlot();
             Check(db.CanPlaceDisplay(d, 16, 9, 1, 1), "display: fits in free space");
-            db.PlaceDisplay(d, 16, 9);                                  // box x 16..32, y 9..21; pins A B C .. DP at x 17, 19, 21 .. 31, y 22
+            db.PlaceDisplay(d, 16, 9);                                  // box x 16..32, y 9..9+DispH-1; pins A B C .. DP at x 17, 19, 21 .. 31, y 9+DispH
+            int py = 9 + TileBoard.DispH;
             Check(!db.CanPlaceDisplay(db.FreeDisplaySlot(), 18, 12, 1, 1) && !db.Paintable(17, 15), "display: its box blocks cells and other displays");
             Check(db.CanPlaceDisplay(db.FreeDisplaySlot(), 16 + TileBoard.DispW, 9, 1, 1), "display: a second one fits right beside it (multi-digit numbers)");
-            Paint(db, (10, 10), (13, 10), (13, 24), (21, 24), (21, 22)); // input -> segment C, from below
-            Paint(db, (17, 24), (17, 22));                               // ...and A, branching off it
+            Paint(db, (10, 10), (13, 10), (13, py + 2), (21, py + 2), (21, py)); // input -> segment C, from below
+            Paint(db, (17, py + 2), (17, py));                                   // ...and A, branching off it
             db.Compile(dc);
             Check(db.DisplayDrivers[d][0] == Node.Input(0) && db.DisplayDrivers[d][2] == Node.Input(0) && db.DisplayDrivers[d][1].IsNone,
                 "display: wires reach pins A and C, B is unwired");
             var dpos = db.SerializeDisplays();
-            var db2 = new TileBoard(8, 8, 4, 1, 1, 40, 28, infinite: true, freeTerminals: true);
+            var db2 = new TileBoard(8, 8, 4, 1, 1, 40, 44, infinite: true, freeTerminals: true);
             db2.LoadTerminals(db.SerializeTerminals(false), db.SerializeTerminals(true));
             db2.LoadDisplays(dpos);
             db2.LoadGates(db.SerializeGates(), 1, 1);
