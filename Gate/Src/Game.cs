@@ -740,8 +740,8 @@ public sealed class Game
             _gx = _board.X + _board.W / 2 + (_tiles.OX - _camX) * _t;
             _gy = _board.Y + _board.H / 2 + (_tiles.OY - _camY) * _t;
             _pr = Math.Clamp(_t * 0.24f, 2f, 7f);
-            _termH = MathF.Min(34, 2.6f * _t);
-            _ts = Math.Clamp(_termH / 17, 1, 2);
+            _termH = _t;   // a terminal box is one cell tall, its pin cell's row
+            _ts = Math.Clamp(_termH / 12, 1, 2);
             return;
         }
         _ts = 2;
@@ -756,7 +756,7 @@ public sealed class Game
 
     int MinTerminalSpacing()
     {
-        if (_tiles.FreeTerminals) return 3; // boxes are three cells tall and can't overlap
+        if (_tiles.FreeTerminals) return 1; // boxes are one cell tall and can't overlap
         int min = 4;
         foreach (var rows in _tiles.DisplayOutputs ? new[] { _tiles.InRows } : new[] { _tiles.InRows, _tiles.OutRows })
             for (int i = 1; i < rows.Length; i++)

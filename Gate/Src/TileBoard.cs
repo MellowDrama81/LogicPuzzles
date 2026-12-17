@@ -245,11 +245,11 @@ sealed class TileBoard
     public int FreeTerminalSlot(bool output) => Array.FindIndex(output ? _outPos : _inPos, p => p is null);
 
     /// <summary>
-    /// Array cells covered by a terminal box whose pin cell is (px,py): TermCells wide and three rows tall,
-    /// to the left of the pin cell for an input and to the right for an output.
+    /// Array cells covered by a terminal box whose pin cell is (px,py): TermCells wide and one row tall, the pin
+    /// cell's row, to the left of the pin cell for an input and to the right for an output.
     /// </summary>
     public static (int X, int Y, int W, int H) TerminalBox(bool output, int px, int py) =>
-        (output ? px + 1 : px - TermCells, py - 1, TermCells, 3);
+        (output ? px + 1 : px - TermCells, py, TermCells, 1);
 
     /// <summary>
     /// Whether terminal i can have its pin cell at array cell (px,py): its pin cell must be free, and its box must
