@@ -32,11 +32,11 @@ The game opens on a title screen. A gate beside the name steps through its four 
 - **SANDBOX**
 - **QUIT**
 
-Choose with the mouse, or with Up/Down and Enter; L and S jump straight to the level list and the sandbox. Under the choices, a row of hexes shows your progress, one per puzzle, lit once it's solved. Click one to open that puzzle. On a board, the MENU button or M returns to the title screen. The board is saved first, and its undo history is kept if you come straight back to it.
+Choose with the mouse, or with Up/Down and Enter; L and S jump straight to the level list and the sandbox. Under the choices, a row of hexes shows your progress, one per puzzle, lit once it's solved. Click one to open that puzzle; locked ones stay dark. On a board, the MENU button or M returns to the title screen. The board is saved first, and its undo history is kept if you come straight back to it.
 
 ## Levels
 
-Fourteen puzzles from NOT to a full adder, a two-bit comparator, a decoder and a set/reset latch. Each one has a truth table and a par gate count. TEST runs every row: combinational levels start each row from reset; sequential ones (LATCH) run the rows in order and keep their state. A row counts only when the circuit settles. Click a row to load its inputs onto the board; the outputs' outlines then turn green or red.
+Fourteen puzzles from NOT to a full adder, a two-bit comparator, a decoder and a set/reset latch. Each one has a truth table and a par gate count. They open in order: each puzzle is locked until the one before it is solved (the sandbox is always open). TEST runs every row: combinational levels start each row from reset; sequential ones (LATCH) run the rows in order and keep their state. A row counts only when the circuit settles. Click a row to load its inputs onto the board; the outputs' outlines then turn green or red.
 
 **SANDBOX** is an open board with no edges. Place inputs and outputs with the IN and OUT tools (5 and 6), and clocks with the CLOCK tool (7). A clock drives its wires by itself: off for half its period, then on, counting steps from the last reset. The number on it is its period in steps (2 to 128, 32 to start with). Click a clock to double its period, or Shift+click to halve it; a drag paints a wire out of it. While a clock is on the board, the simulation keeps running even when everything else has settled.
 

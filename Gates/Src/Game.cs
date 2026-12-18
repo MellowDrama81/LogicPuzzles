@@ -131,7 +131,7 @@ public sealed class Game
             kb.KeyChar += OnKeyChar;
         }
         int start = _save.Current == "sandbox" ? -1 : Math.Max(0, _levels.FindIndex(l => l.Id == _save.Current));
-        if (_save.Current == "") start = Math.Max(0, _levels.FindIndex(l => !_save.For(l.Id).Solved));
+        if (_save.Current == "" || !Unlocked(start)) start = FirstUnsolved;
         LoadLevel(start);
     }
 
@@ -612,14 +612,29 @@ public sealed class Game
         _naming += char.ToUpperInvariant(ch);
     }
 
+    /// <summary>Whether a puzzle can be opened: the first always, each later one once the one before it is solved. The sandbox is always open.</summary>
+    bool Unlocked(int li) => li <= 0 || _save.For(_levels[li - 1].Id).Solved;
+
+    /// <summary>The last puzzle that can be opened.</summary>
+    int LastUnlocked
+    {
+        get
+        {
+            int i = 0;
+            while (i + 1 < _levels.Count && Unlocked(i + 1)) i++;
+            return i;
+        }
+    }
+
     void SwitchTo(int li)
     {
+        if (!Unlocked(li)) { Toast($"Solve {li}. {_levels[li - 1].Name} first", Theme.Dim2); return; }
         SaveBoard();
         LoadLevel(li);
         _showLevels = false;
     }
 
-    void PrevLevel() => SwitchTo(_li < 0 ? _levels.Count - 1 : Math.Max(0, _li - 1));
+    void PrevLevel() => SwitchTo(_li < 0 ? LastUnlocked : Math.Max(0, _li - 1));
     void NextLevel() => SwitchTo(_li < 0 ? 0 : Math.Min(_levels.Count - 1, _li + 1));
 
     // ------------------------------------------------------------------ update
@@ -956,7 +971,7 @@ public sealed class Game
         var tr = new RectF(x, 12, 300, 32);
         Button(tr, title, () => _showLevels = true);
         x += 306;
-        Button(new RectF(x, 12, 40, 32), ">", NextLevel, enabled: _li < _levels.Count - 1);
+        Button(new RectF(x, 12, 40, 32), ">", NextLevel, enabled: _li < _levels.Count - 1 && Unlocked(_li + 1));
 
         float rx = _W - 16;
         if (!Level.Sandbox)
@@ -1689,10 +1704,11 @@ public sealed class Game
             var lv = _levels[i];
             var s = _save.For(lv.Id);
             var r = new RectF(px + 24, y, pw - 48, rowH);
-            bool hover = r.Contains(_mouse);
-            _b.RoundRect(r.X, r.Y, r.W, r.H, 5, i == _li ? Theme.ButtonSel : hover ? Theme.ButtonHi : Theme.Button);
-            _b.Text($"{i + 1}. {lv.Name}", r.X + 14, r.Y + 13, 2, s.Solved ? Theme.Pass : Theme.Text);
-            string right = s.Solved ? $"BEST {s.Best} / PAR {lv.Par}" : $"PAR {lv.Par}";
+            bool open = Unlocked(i);
+            bool hover = open && r.Contains(_mouse);
+            _b.RoundRect(r.X, r.Y, r.W, r.H, 5, i == _li ? Theme.ButtonSel : hover ? Theme.ButtonHi : open ? Theme.Button : Theme.Panel);
+            _b.Text($"{i + 1}. {lv.Name}", r.X + 14, r.Y + 13, 2, s.Solved ? Theme.Pass : open ? Theme.Text : Theme.Dim);
+            string right = s.Solved ? $"BEST {s.Best} / PAR {lv.Par}" : open ? $"PAR {lv.Par}" : "LOCKED";
             _b.Text(right, r.X + r.W - Batch2D.TextWidth(right, Small) - 14, r.Y + (r.H - 7 * Small) / 2, Small, Theme.Dim2);
             _buttons.Add((r, () => SwitchTo(k)));
             y += rowH + 6;
@@ -1704,7 +1720,10 @@ public sealed class Game
     // ------------------------------------------------------------------ title screen
 
     /// <summary>The puzzle CONTINUE opens: the one on the board, or (from the sandbox) the first unsolved one.</summary>
-    int ContinueIndex => _li >= 0 ? _li : Math.Max(0, _levels.FindIndex(l => !_save.For(l.Id).Solved));
+    int ContinueIndex => _li >= 0 ? _li : FirstUnsolved;
+
+    /// <summary>The first puzzle not yet solved (always unlocked), or the last one once every puzzle is.</summary>
+    int FirstUnsolved => _levels.FindIndex(l => !_save.For(l.Id).Solved) is var u and >= 0 ? u : LastUnlocked;
 
     void ToMenu()
     {
@@ -1796,13 +1815,15 @@ public sealed class Game
             var s = _save.For(lv.Id);
             var c = new Vector2(px0 + i * step, y + (i % 2 == 0 ? 0 : pr * 0.9f));   // staggered like a hex row
             var r = new RectF(c.X - pr, c.Y - pr, pr * 2, pr * 2);
+            bool open = Unlocked(i);
             bool hover = r.Contains(_mouse);
-            HexFill(c, pr, s.Solved ? Theme.On : hover ? Theme.ButtonHi : Theme.Panel);
+            HexFill(c, pr, s.Solved ? Theme.On : hover && open ? Theme.ButtonHi : open ? Theme.Panel : Theme.Bg);
             HexOutline(c, pr, 2, i == ci ? Theme.Accent : s.Solved ? Theme.On : Theme.PanelEdge);
-            _b.TextCentered((i + 1).ToString(), c.X, c.Y, 1, s.Solved ? Theme.Bg : Theme.Dim2);
-            _buttons.Add((r, () => OpenFromMenu(k)));
+            _b.TextCentered((i + 1).ToString(), c.X, c.Y, 1, s.Solved ? Theme.Bg : open ? Theme.Dim2 : Theme.Dim);
+            if (open) _buttons.Add((r, () => OpenFromMenu(k)));
             if (hover)
-                tip = $"{i + 1}. {lv.Name}  -  PAR {lv.Par}" + (s.Solved ? $"  BEST {s.Best}" : "  NOT SOLVED");
+                tip = open ? $"{i + 1}. {lv.Name}  -  PAR {lv.Par}" + (s.Solved ? $"  BEST {s.Best}" : "  NOT SOLVED")
+                           : $"{i + 1}. LOCKED  -  SOLVE {i}. {_levels[i - 1].Name} FIRST";
         }
         y += pr * 2 + 26;
         if (tip is not null) _b.TextCentered(tip, cx, y, 1.5f, Theme.Text);
