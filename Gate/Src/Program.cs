@@ -5,6 +5,8 @@ using Silk.NET.Input;
 using Silk.NET.Maths;
 using Silk.NET.Windowing;
 
+ParentConsole.Attach();
+
 if (args.Contains("--selftest"))
     return SelfTest.Run() | SelfTest.TileTest();   // --routes checks that boards can be wired (slow, not needed)
 if (args.Contains("--routes"))
@@ -30,6 +32,7 @@ Game? game = null;
 
 window.Load += () =>
 {
+    WindowIcon.Apply(window);
     renderer = new VulkanRenderer(window, validation);
     Console.WriteLine($"Vulkan device: {renderer.DeviceName}{(renderer.Msaa ? " (4x MSAA)" : "")}");
     game = new Game(window, window.CreateInput(), renderer);

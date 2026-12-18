@@ -1,7 +1,7 @@
 <Project>
 
   <!--
-    The Vulkan renderer both games use: imported by Gate\Gate.csproj, Gates\Gates.csproj and Not\Not.csproj.
+    The Vulkan renderer the games use: imported by Gate\Gate.csproj, Gates\Gates.csproj and Not\Not.csproj.
     It links the shared C# files into the project, compiles the GLSL shaders to SPIR-V with glslc
     (Vulkan SDK) and embeds them in the assembly, where VulkanRenderer loads them by name.
   -->
@@ -16,6 +16,15 @@
 
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)Rendering\*.cs" Link="Rendering\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- Each game's icon, drawn by Shared\Icons\make_icons.py into its Icon folder: icon.ico for the .exe, and raw RGBA
+       images that WindowIcon gives the window. -->
+  <PropertyGroup>
+    <ApplicationIcon Condition="Exists('$(MSBuildProjectDirectory)\Icon\icon.ico')">$(MSBuildProjectDirectory)\Icon\icon.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="$(MSBuildProjectDirectory)\Icon\icon-*.rgba" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
 
   <PropertyGroup>

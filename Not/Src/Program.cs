@@ -4,6 +4,8 @@ using Silk.NET.Input;
 using Silk.NET.Maths;
 using Silk.NET.Windowing;
 
+Gate.Rendering.ParentConsole.Attach();
+
 if (args.Contains("--selftest"))
     return SelfTest.Run();
 
@@ -19,6 +21,7 @@ Game? game = null;
 
 window.Load += () =>
 {
+    Gate.Rendering.WindowIcon.Apply(window);
     renderer = new Renderer3D(window, validation);
     Console.WriteLine($"Vulkan device: {renderer.DeviceName}{(renderer.Msaa ? " (4x MSAA)" : "")}");
     game = new Game(window, window.CreateInput(), renderer);
