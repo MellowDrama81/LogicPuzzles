@@ -31,7 +31,7 @@ public sealed class SaveData
     public Dictionary<string, LevelSave> Levels { get; set; } = new();
     public string Current { get; set; } = "";
 
-    static string FilePath => Environment.GetEnvironmentVariable("NOT_SAVE_PATH") is { Length: > 0 } p
+    internal static string FilePath => Environment.GetEnvironmentVariable("NOT_SAVE_PATH") is { Length: > 0 } p
         ? p
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NotGame", "save.json");
 

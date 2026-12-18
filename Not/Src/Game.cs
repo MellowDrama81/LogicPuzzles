@@ -78,6 +78,9 @@ public sealed class Game
     int _outputCount;
     RowResult[]? _results;
     int _selRow = -1;
+    int _testScroll;                          // the first test row the side panel shows
+    bool _scrollToRow;                        // bring the selected row into view at the next draw
+    float _testsTop = float.MaxValue;         // where the test rows start on screen, for the wheel
     int _speedIdx = 3;
     bool _paused;
     double _simAcc;
@@ -87,6 +90,17 @@ public sealed class Game
     CubeKind _kind = CubeKind.Wire;
     int _rot;
     int _tint;                                // the next destination's colour
+
+    // the SELECT tool: a box of cells from corner A (where the drag began) to B; and the clipboard, and pasting it
+    bool _selectTool;
+    Int3? _selA, _selB;
+    bool _selDragging;
+    Clip? _clip;                              // kept across levels
+    bool _pasting;
+    bool _placingBlueprint;                   // pasting a blueprint: it stays picked up after each placement
+
+    /// <summary>Whether a left-drag draws wire: WIRE chosen, not selecting or pasting.</summary>
+    bool Drawing => !_selectTool && !_pasting && _kind == CubeKind.Wire;
     int _layer;
 
     // camera: orbiting a target point
@@ -112,7 +126,27 @@ public sealed class Game
     readonly List<(RectF R, Action A)> _buttons = new();
     readonly List<(RectF R, int Row)> _rowRects = new();
     bool _showLevels;
+    int _levelPage;                           // the chapter the level list shows
     bool _confirmClear;
+    bool _onMenu = true;                      // the title screen, shown on start and by M / MENU
+    int _menuSel;                             // the highlighted menu choice (arrow keys, hover)
+    double _menuSince;                        // when the title screen opened, to turn the board behind it
+    readonly List<(RectF R, Action A)> _menuItems = new();
+
+    // dialogs: saving and loading sandbox designs, saving a blueprint, and the blueprint library
+    enum Dialog { None, Save, Load, SaveBlueprint, Blueprints }
+    Dialog _dialog;
+    Clip? _blueprintToSave;
+    bool Saving => _dialog is Dialog.Save or Dialog.SaveBlueprint;
+    bool Listing => _dialog is Dialog.Load or Dialog.Blueprints;
+    bool ForBlueprints => _dialog is Dialog.SaveBlueprint or Dialog.Blueprints;
+    string? DialogFolder => ForBlueprints ? Designs.BlueprintFolder : null;
+    string _nameInput = "";
+    string _designName = "";                  // the design last saved or opened, to offer when saving again
+    List<string> _designList = new();
+    string _confirmDelete = "";
+    int _listScroll;
+    double _time;
 
     string _toast = "";
     double _toastT;
@@ -133,13 +167,12 @@ public sealed class Game
         {
             _kb ??= kb;
             kb.KeyDown += OnKeyDown;
+            kb.KeyChar += (_, c) => OnChar(c);
         }
-        bool firstRun = _save.Current == "";
         int start = _save.Current == "sandbox" ? -1 : _levels.FindIndex(l => l.Id == _save.Current);
         if (_save.Current == "" || (start >= 0 && !Unlocked(start))) start = FirstUnsolved;
         else if (start < -1) start = FirstUnsolved;
         LoadLevel(start);
-        _showLevels = firstRun;
     }
 
     // ------------------------------------------------------------------ level state
@@ -157,10 +190,13 @@ public sealed class Game
         _redo.Clear();
         _results = null;
         _selRow = -1;
+        _testScroll = 0;
         _inputs = new bool[Level.Inputs.Length];
         _save.Current = Level.Id;
         if (!Level.Sandbox && _kind is CubeKind.Source or CubeKind.Dest) _kind = CubeKind.Wire;
         _layer = 0;
+        _selA = _selB = null;
+        _selDragging = _pasting = false;
         _confirmClear = false;
         _dirty = true;
         ResetCamera();
@@ -261,7 +297,8 @@ public sealed class Game
             if (s.Best < 0 || nots < s.Best) s.Best = nots;
             SaveBoard();
             string n = $"{nots} NOT{(nots == 1 ? "" : "s")}";
-            Toast(first ? $"SOLVED with {n}! (par {Level.Par})" : $"All rows pass: {n} (best {s.Best}, par {Level.Par}).", Theme.Pass);
+            string next = HasNext ? "  N for the next level." : "";
+            Toast((first ? $"SOLVED with {n}! (par {Level.Par})" : $"All rows pass: {n} (best {s.Best}, par {Level.Par}).") + next, Theme.Pass);
         }
         else Toast($"{failures} of {_results.Length} rows fail.", Theme.Fail);
     }
@@ -270,6 +307,7 @@ public sealed class Game
     {
         if (r < 0 || r >= Level.Tests.Count) return;
         _selRow = r;
+        _scrollToRow = true;
         if (_dirty) Recompile();
         if (Level.Sequential)
         {
@@ -288,6 +326,13 @@ public sealed class Game
         _toast = s;
         _toastT = 3.5;
         _toastColor = c;
+    }
+
+    bool HasNext => _li >= 0 && _li < _levels.Count - 1;
+
+    void NextLevel()
+    {
+        if (HasNext) SwitchTo(_li + 1);
     }
 
     void SwitchTo(int li)
@@ -349,14 +394,14 @@ public sealed class Game
 
     // ------------------------------------------------------------------ picking
 
-    bool OverWorld => !_showLevels && _mouse.X >= SideW && _mouse.Y >= TopH && _mouse.Y < _H - BottomH && !_buttons.Any(b => b.R.Contains(_mouse));
+    bool OverWorld => !_onMenu && !_showLevels && _dialog == Dialog.None && _mouse.X >= SideW && _mouse.Y >= TopH && _mouse.Y < _H - BottomH && !_buttons.Any(b => b.R.Contains(_mouse));
 
     /// <summary>Finds the cube under the mouse and the face it enters, and the cell a click would fill.</summary>
     void Pick()
     {
         PickCell();
         // a NOT drops into a straight wire under the mouse
-        if (_kind == CubeKind.Not && _strokeSnap is null && _hoverCube is { } h && StraightAxis(h) >= 0)
+        if (_kind == CubeKind.Not && !_selectTool && !_pasting && _strokeSnap is null && _hoverCube is { } h && StraightAxis(h) >= 0)
         {
             _place = h;
             _placeOk = true;
@@ -614,6 +659,11 @@ public sealed class Game
             _ => Nearest(fwd),
         };
         neg ^= back;
+        if (_pasting && _clip is not null)
+        {
+            _clip = _clip.Turned(Orient.Rotate(0, axis, neg));
+            return;
+        }
         if (_hoverCube is { } p && Editable(p))
         {
             var c = _board.Cubes[p];
@@ -664,6 +714,99 @@ public sealed class Game
     {
         if (k is CubeKind.Source or CubeKind.Dest && !Level.Sandbox) return;
         _kind = k;
+        _selectTool = _pasting = false;
+    }
+
+    // ------------------------------------------------------------------ selecting, copying and pasting
+
+    void SelectTool()
+    {
+        _selectTool = true;
+        _pasting = false;
+    }
+
+    (Int3 Min, Int3 Max)? Selection => _selA is { } a && _selB is { } b ? Clip.Box(a, b) : null;
+
+    void StartSelect()
+    {
+        if (StrokeStart() is not { } start) { _selA = _selB = null; return; }
+        _selA = _selB = start;
+        _selDragging = true;
+        _layer = start.Y;
+    }
+
+    /// <summary>Carries the far corner of the box being dragged to the cell under the mouse, on the corner's floor.</summary>
+    void SelectToMouse()
+    {
+        if (_selB is not { } b) return;
+        if (_hoverCube is { } h && h.Y == b.Y) _selB = h;
+        else if (LayerCell(b.Y) is { } c) _selB = c;
+    }
+
+    /// <summary>Copies the player's cubes in the box (a puzzle's terminals stay); with cut, removes them too.</summary>
+    void CopySelection(bool cut)
+    {
+        if (Selection is not var (min, max)) { Toast("Choose SELECT (3) and drag out a box first.", Theme.Dim2); return; }
+        var clip = Clip.Copy(_board, min, max);
+        if (clip is null) { Toast("There's nothing to copy in the box.", Theme.Dim2); return; }
+        _clip = clip;
+        string n = $"{clip.Cubes.Count} cube{(clip.Cubes.Count == 1 ? "" : "s")}";
+        if (cut)
+        {
+            Edit(() => { foreach (var (off, _) in clip.Cubes) _board.Remove(min + off); });
+            Toast($"Cut {n}. Ctrl+V pastes.", Theme.Dim2);
+        }
+        else Toast($"Copied {n}. Ctrl+V pastes.", Theme.Dim2);
+    }
+
+    void DeleteSelection()
+    {
+        if (Selection is not var (min, max)) return;
+        Edit(() =>
+        {
+            foreach (var p in _board.Cubes.Where(kv => !kv.Value.Locked && Clip.InBox(kv.Key, min, max)).Select(kv => kv.Key).ToList())
+                _board.Remove(p);
+        });
+    }
+
+    void SelectAll()
+    {
+        var mine = _board.Cubes.Where(kv => !kv.Value.Locked).Select(kv => kv.Key).ToList();
+        if (mine.Count == 0) { Toast("There's nothing to select yet.", Theme.Dim2); return; }
+        _selA = new Int3(mine.Min(p => p.X), mine.Min(p => p.Y), mine.Min(p => p.Z));
+        _selB = new Int3(mine.Max(p => p.X), mine.Max(p => p.Y), mine.Max(p => p.Z));
+        SelectTool();
+    }
+
+    void StartPaste()
+    {
+        if (_clip is null) { Toast("Copy something first: SELECT (3), drag a box, Ctrl+C.", Theme.Dim2); return; }
+        if (_strokeSnap is not null) return;
+        _pasting = true;
+        _placingBlueprint = false;
+    }
+
+    /// <summary>Where a paste would go: the clip centred under the mouse, its bottom on the floor being built on.</summary>
+    Int3? PasteCorner()
+    {
+        if (_clip is null || LayerCell(_layer) is not { } c) return null;
+        return new Int3(c.X - (_clip.Size.X - 1) / 2, _layer, c.Z - (_clip.Size.Z - 1) / 2);
+    }
+
+    /// <summary>Puts the clip down under the mouse, and selects what was pasted. Shift keeps pasting.</summary>
+    void PasteHere()
+    {
+        if (_clip is not { } clip || PasteCorner() is not { } corner) return;
+        if (!clip.Fits(_board, corner, Level.Sandbox)) { Toast("Something's in the way (or it's past the top floor).", Theme.Warn); return; }
+        Edit(() => clip.PasteInto(_board, corner, Level.Sandbox));
+        if (_placingBlueprint) return;          // still in hand, for the next copy
+        _selA = corner;
+        _selB = corner + clip.Size - new Int3(1, 1, 1);
+        if (!Shift)
+        {
+            _pasting = false;
+            _selectTool = true;
+        }
     }
 
     // ------------------------------------------------------------------ input
@@ -675,17 +818,26 @@ public sealed class Game
     {
         _mouse = mouse.Position;
         _pressAt = _mouse;
+        if (_onMenu)
+        {
+            if (button == MouseButton.Left)
+                foreach (var (r, a) in _buttons.ToList())
+                    if (r.Contains(_mouse)) { a(); return; }
+            return;
+        }
         if (button == MouseButton.Left)
         {
             foreach (var (r, a) in _buttons.ToList())
                 if (r.Contains(_mouse)) { a(); return; }
-            if (_showLevels) return;
+            if (_showLevels || _dialog != Dialog.None) return;
             foreach (var (r, row) in _rowRects)
                 if (r.Contains(_mouse)) { LoadRow(row); return; }
             if (!OverWorld) return;
             Pick();
             if (Ctrl && _hoverCube is { } h && _board.Get(h) is { Kind: CubeKind.Source }) { ToggleSource(h); return; }
-            if (_kind == CubeKind.Wire) StartStroke();
+            if (_pasting) PasteHere();
+            else if (_selectTool) StartSelect();
+            else if (_kind == CubeKind.Wire) StartStroke();
             else Place();
         }
         else if (button == MouseButton.Right)
@@ -703,6 +855,13 @@ public sealed class Game
     {
         var d = p - _mouse;
         _mouse = p;
+        if (_onMenu)
+        {
+            // the pointer takes the highlight when it moves onto a choice; the arrow keys move it otherwise
+            int i = _menuItems.FindIndex(m => m.R.Contains(p));
+            if (i >= 0) _menuSel = i;
+            return;
+        }
         if (_rightDown && !_orbiting && Vector2.Distance(p, _pressAt) > 4) _orbiting = true;
         if (_orbiting)
         {
@@ -722,7 +881,11 @@ public sealed class Game
     void OnMouseUp(IMouse mouse, MouseButton button)
     {
         _mouse = mouse.Position;
-        if (button == MouseButton.Left) EndStroke();
+        if (button == MouseButton.Left)
+        {
+            EndStroke();
+            _selDragging = false;
+        }
         else if (button == MouseButton.Right)
         {
             if (_rightDown && !_orbiting && OverWorld)
@@ -740,7 +903,10 @@ public sealed class Game
     /// <summary>The wheel changes the floor being built on (taking a wire being drawn with it); with Ctrl it zooms.</summary>
     void OnScroll(float dy)
     {
-        if (_showLevels) return;
+        if (_onMenu || _showLevels) return;
+        if (Listing) { _listScroll = Math.Max(0, _listScroll - Math.Sign(dy)); return; }
+        if (_dialog != Dialog.None) return;
+        if (_mouse.X < SideW && _mouse.Y >= _testsTop && _mouse.Y < _H - BottomH) { _testScroll -= Math.Sign(dy) * 3; return; }
         if (Ctrl) { Zoom(dy); return; }
         _wheel += dy;
         while (_wheel >= 1) { _wheel -= 1; ChangeFloor(1); }
@@ -756,25 +922,52 @@ public sealed class Game
         {
             if (StrokeStep(dir > 0 ? Face.PY : Face.NY)) _layer = _path[^1].Cell.Y;
         }
+        else if (_selDragging && _selB is { } b)
+        {
+            // the box being dragged grows up or down with the floor
+            _selB = b with { Y = Math.Clamp(b.Y + dir, 0, Board.Height - 1) };
+            _layer = _selB.Value.Y;
+        }
         else _layer = Math.Clamp(_layer + dir, 0, Board.Height - 1);
     }
 
     void OnKeyDown(IKeyboard kb, Key key, int scancode)
     {
+        if (_onMenu)
+        {
+            MenuKey(key);
+            return;
+        }
         if (_showLevels)
         {
             if (key is Key.Escape or Key.L) _showLevels = false;
+            else if (key is Key.Left or Key.PageUp) PageLevels(-1);
+            else if (key is Key.Right or Key.PageDown) PageLevels(1);
+            return;
+        }
+        if (_dialog != Dialog.None)
+        {
+            // a dialog takes the keyboard: typing goes to the name, not to the game's keys
+            if (key == Key.Escape) CloseDialog();
+            else if (Saving && key == Key.Backspace && _nameInput.Length > 0) _nameInput = _nameInput[..^1];
+            else if (Saving && key is Key.Enter or Key.KeypadEnter) SaveFromDialog();
             return;
         }
         if (Ctrl)
         {
             if (key == Key.Z) { if (Shift) Redo(); else Undo(); }
             else if (key == Key.Y) Redo();
+            else if (key == Key.C) CopySelection(cut: false);
+            else if (key == Key.X) CopySelection(cut: true);
+            else if (key == Key.V) StartPaste();
+            else if (key == Key.A) SelectAll();
+            else if (key == Key.B) OpenSaveBlueprint();
             return;
         }
         switch (key)
         {
             case >= Key.Number1 and <= Key.Number9 when key - Key.Number1 < Kinds.Palette.Length: SelectKind(Kinds.Palette[key - Key.Number1]); break;
+            case Key.Number3: SelectTool(); break;
             case Key.I: SelectKind(CubeKind.Source); break;
             case Key.O: SelectKind(CubeKind.Dest); break;
             case Key.R: Turn(0, Shift); break;
@@ -789,15 +982,19 @@ public sealed class Game
                 {
                     _kind = pc.Kind;
                     _rot = pc.Rot;
+                    _selectTool = _pasting = false;
                     if (pc.Kind == CubeKind.Dest) _tint = pc.Tint;
                 }
                 break;
             case Key.C: CycleTint(Shift); break;
+            case Key.B: OpenList(Dialog.Blueprints); break;
+            case Key.Delete or Key.X when _selectTool && Selection is not null && !_pasting: DeleteSelection(); break;
             case Key.Delete or Key.X:
                 if (_hoverCube is { } hd) RemoveAt(hd);
                 break;
             case Key.Enter or Key.KeypadEnter: RunTests(); break;
-            case Key.L: _showLevels = true; break;
+            case Key.L: OpenLevels(); break;
+            case Key.M: ToMenu(); break;
             case Key.Home: ResetCamera(); break;
             case Key.Space: _paused = !_paused; break;
             case Key.Period:
@@ -806,12 +1003,14 @@ public sealed class Game
             case Key.LeftBracket: _speedIdx = Math.Max(0, _speedIdx - 1); break;
             case Key.RightBracket: _speedIdx = Math.Min(Speeds.Length - 1, _speedIdx + 1); break;
             case Key.PageUp: if (_li > 0) SwitchTo(_li - 1); break;
-            case Key.PageDown: if (_li >= 0 && _li < _levels.Count - 1) SwitchTo(_li + 1); break;
+            case Key.PageDown or Key.N: NextLevel(); break;
             case Key.Up: _selRow = Math.Max(0, _selRow - 1); LoadRow(_selRow); break;
             case Key.Down: LoadRow(Math.Min(Level.Tests.Count - 1, _selRow + 1)); break;
             case Key.Left: _yaw += 0.12f; break;
             case Key.Right: _yaw -= 0.12f; break;
             case Key.Escape when _strokeSnap is not null: CancelStroke(); break;
+            case Key.Escape when _pasting: _pasting = false; break;
+            case Key.Escape when _selectTool && Selection is not null: _selA = _selB = null; break;
             case Key.Escape: _confirmClear = false; _selRow = -1; break;
         }
     }
@@ -821,6 +1020,7 @@ public sealed class Game
     public void Update(double dt)
     {
         _toastT = Math.Max(0, _toastT - dt);
+        _time += dt;
         if (_dirty) Recompile();
         if (_paused) return;
         _simAcc += dt * Speeds[_speedIdx];
@@ -848,16 +1048,38 @@ public sealed class Game
         _opaque.Clear();
         _glass.Clear();
 
+        if (_onMenu)
+        {
+            // the board on show turns slowly behind the title screen, leaving the camera as it was for when play resumes
+            float keepYaw = _yaw;
+            _yaw += (float)(_time - _menuSince) * 0.12f;
+            Pick();
+            DrawWorld();
+            DrawMainMenu();
+            DrawToast();
+            _gfx.Draw(_opaque, _glass, _b, ViewProj(), Vector3.Normalize(new Vector3(0.45f, 1f, -0.35f)), Eye, Theme.Bg, _W, _H);
+            _yaw = keepYaw;
+            return;
+        }
+
         // HUD first so its buttons are known when picking
         DrawTopBar();
         DrawSidePanel();
         DrawStatusBar();
         Pick();
         if (_strokeSnap is not null) StrokeToMouse();
+        if (_selDragging) SelectToMouse();
 
         DrawWorld();
         DrawLabels();
         if (_showLevels) DrawLevelMenu();
+        if (_dialog != Dialog.None)
+        {
+            // only the dialog's buttons work while it's open
+            _buttons.Clear();
+            _rowRects.Clear();
+            DrawDialog();
+        }
         DrawToast();
 
         _gfx.Draw(_opaque, _glass, _b, ViewProj(), Vector3.Normalize(new Vector3(0.45f, 1f, -0.35f)), Eye, Theme.Bg, _W, _H);
@@ -877,12 +1099,34 @@ public sealed class Game
             DrawCube(_opaque, p, c, 1f, _comp.Nets.TryGetValue(p, out var n) ? n : null);
 
         // the face under the mouse, and the cube a click would add
-        if (_hoverCube is { } hc && _hoverFace >= 0 && !(_kind == CubeKind.Wire && hc.Y < _layer))
+        if (_hoverCube is { } hc && _hoverFace >= 0 && !_pasting && !((Drawing || _selectTool) && hc.Y < _layer))
         {
             var nrm = Face.Normal(_hoverFace);
             _glass.Plate(hc.ToVector3() + nrm * 0.505f, nrm, 0.42f, 0.01f, Color4.Hex(0xFFFFFF, 0.16f), lit: false);
         }
-        if (_kind == CubeKind.Wire)
+        if (_pasting)
+        {
+            // the clip, see-through, where a click would put it: red if something's in the way
+            if (_clip is { } clip && PasteCorner() is { } corner)
+            {
+                bool fits = clip.Fits(_board, corner, Level.Sandbox);
+                foreach (var (p, c) in clip.At(corner, Level.Sandbox)) DrawCube(_glass, p, c, 0.5f, null);
+                BoxFrame(_glass, corner, corner + clip.Size - new Int3(1, 1, 1), fits ? Theme.Accent : Theme.Fail);
+            }
+        }
+        else if (_selectTool)
+        {
+            if (Selection is var (min, max))
+            {
+                var mid = (min.ToVector3() + max.ToVector3()) / 2;
+                var half = (max - min).ToVector3() / 2 + new Vector3(0.5f);
+                _glass.Box(mid, half + new Vector3(0.01f), Theme.Accent.WithAlpha(0.10f), lit: false);
+                BoxFrame(_glass, min, max, Theme.Accent);
+            }
+            if (!_selDragging && StrokeStart() is { } st)
+                _glass.Box(st.ToVector3(), new Vector3(0.5f), Theme.Accent.WithAlpha(0.15f), lit: false);
+        }
+        else if (_kind == CubeKind.Wire)
         {
             // where a stroke would start, or the cell it has reached
             Int3? at = _strokeSnap is not null ? _path[^1].Cell : StrokeStart() is { } st && _board.Get(st) is null ? st : null;
@@ -1026,6 +1270,26 @@ public sealed class Game
         return n == 0 ? s : s / n;
     }
 
+    /// <summary>The twelve edges of the box of cells from min to max.</summary>
+    static void BoxFrame(Mesh m, Int3 min, Int3 max, Color4 col)
+    {
+        var lo = min.ToVector3() - new Vector3(0.5f);
+        var hi = max.ToVector3() + new Vector3(0.5f);
+        for (int a = 0; a < 3; a++)
+            for (int i = 0; i < 4; i++)
+            {
+                Vector3 Corner(float t)
+                {
+                    float x = a == 0 ? t : (i & 1) == 0 ? lo.X : hi.X;
+                    float y = a == 1 ? t : a == 0 ? ((i & 1) == 0 ? lo.Y : hi.Y) : ((i & 2) == 0 ? lo.Y : hi.Y);
+                    float z = a == 2 ? t : (i & 2) == 0 ? lo.Z : hi.Z;
+                    return new Vector3(x, y, z);
+                }
+                float t0 = a == 0 ? lo.X : a == 1 ? lo.Y : lo.Z, t1 = a == 0 ? hi.X : a == 1 ? hi.Y : hi.Z;
+                m.Beam(Corner(t0), Corner(t1), 0.04f, col.WithAlpha(0.9f), lit: false);
+            }
+    }
+
     /// <summary>The twelve edges of a cube of half-size h.</summary>
     static void Frame(Mesh m, Vector3 c, float h, float t, Color4 col, bool lit)
     {
@@ -1093,7 +1357,14 @@ public sealed class Game
             Button(new RectF(x, 12, w, 32), label, a, sel, en);
             x -= 8;
         }
-        Right(110, "LEVELS", () => _showLevels = true);
+        Right(80, "MENU", ToMenu);
+        Right(110, "LEVELS", OpenLevels);
+        Right(140, "BLUEPRINTS", () => OpenList(Dialog.Blueprints));
+        if (Level.Sandbox)
+        {
+            Right(80, "LOAD", () => OpenList(Dialog.Load));
+            Right(80, "SAVE", OpenSave, en: _board.Cubes.Count > 0);
+        }
         if (!Level.Sandbox) Right(96, "TEST", RunTests);
         Right(80, "REDO", Redo, en: _redo.Count > 0);
         Right(80, "UNDO", Undo, en: _undo.Count > 0);
@@ -1112,6 +1383,7 @@ public sealed class Game
 
     void DrawSidePanel()
     {
+        _testsTop = float.MaxValue;
         _b.Rect(0, TopH, SideW, _H - TopH - BottomH, Theme.Panel);
         _b.Rect(SideW - 1, TopH, 1, _H - TopH - BottomH, Theme.PanelEdge);
         float x = 16, y = TopH + 14, w = SideW - 32;
@@ -1126,6 +1398,12 @@ public sealed class Game
             y += 4;
             _b.Text($"SOLVED  BEST {ls.Best} NOT", x, y, 2, Theme.Pass);
             y += 18;
+            if (HasNext)
+            {
+                y += 4;
+                Button(new RectF(x, y, w, 30), "NEXT LEVEL  >", NextLevel);
+                y += 34;
+            }
         }
 
         // the palette
@@ -1140,17 +1418,34 @@ public sealed class Game
             var k = kinds[i];
             string keyName = k switch { CubeKind.Source => "I", CubeKind.Dest => "O", _ => (i + 1).ToString() };
             var r = new RectF(x + i % 2 * (bw + 8), y + i / 2 * 30, bw, 26);
-            Button(r, "", () => SelectKind(k), _kind == k, scale: 2);
+            Button(r, "", () => SelectKind(k), !_selectTool && !_pasting && _kind == k, scale: 2);
             _b.Text(keyName, r.X + 8, r.Y + 6, 2, Theme.Dim);
             _b.Text(Kinds.Name(k), r.X + 30, r.Y + 6, 2, Theme.Text);
         }
-        y += (kinds.Count + 1) / 2 * 30 + 4;
-        foreach (var line in Batch2D.Wrap(Kinds.Help(_kind), w, 2))
+        {
+            int i = kinds.Count;
+            var r = new RectF(x + i % 2 * (bw + 8), y + i / 2 * 30, bw, 26);
+            Button(r, "", SelectTool, _selectTool || _pasting, scale: 2);
+            _b.Text("3", r.X + 8, r.Y + 6, 2, Theme.Dim);
+            _b.Text("SELECT", r.X + 30, r.Y + 6, 2, Theme.Text);
+        }
+        y += (kinds.Count + 2) / 2 * 30 + 4;
+        string toolHelp = _pasting && _placingBlueprint ? "Click to place a copy of the blueprint; it stays in hand for more. R, T and G turn it; the wheel moves it up and down floors. Esc puts it away."
+            : _pasting ? "Click to paste (Shift+click keeps pasting). R, T and G turn it; the wheel moves it up and down floors. Esc stops."
+            : _selectTool ? "Drag out a box on the floor; the wheel while dragging makes it taller. Ctrl+C copies, Ctrl+X cuts, Delete clears it, Ctrl+V pastes, Ctrl+A selects everything. Ctrl+B saves the box as a blueprint; B opens your blueprints."
+            : Kinds.Help(_kind);
+        foreach (var line in Batch2D.Wrap(toolHelp, w, 2))
         {
             _b.Text(line, x, y, 2, Theme.Dim2);
             y += 18;
         }
-        if (_kind == CubeKind.Dest)
+        if (_selectTool && !_pasting && Selection is not null)
+        {
+            y += 4;
+            Button(new RectF(x, y, w, 30), "SAVE AS BLUEPRINT (CTRL+B)", OpenSaveBlueprint);
+            y += 38;
+        }
+        if (_kind == CubeKind.Dest && !_selectTool && !_pasting)
         {
             // the next destination's colour
             y += 4;
@@ -1186,19 +1481,35 @@ public sealed class Game
         y += 22;
         var ins = Level.Inputs.Select(t => t.Name).ToArray();
         var outs = Level.Outputs.Select(t => t.Name).ToArray();
-        float colW(string s) => MathF.Max(Batch2D.TextWidth(s, 2) + 10, 22);
+        // headers shrink when the columns wouldn't fit beside the OK / NO marks
+        float hs = 2;
+        float colW(string s) => MathF.Max(Batch2D.TextWidth(s, hs) + (hs < 2 ? 6 : 10), 20);
+        float Total() => ins.Sum(colW) + 10 + outs.Sum(colW);
+        if (Total() > w - 40) hs = 1.5f;
+        if (Total() > w - 40) hs = 1;
         float cx = x + 6;
         var inX = new float[ins.Length];
-        for (int i = 0; i < ins.Length; i++) { inX[i] = cx; _b.Text(ins[i], cx, y, 2, Theme.Dim2); cx += colW(ins[i]); }
+        for (int i = 0; i < ins.Length; i++) { inX[i] = cx; _b.Text(ins[i], cx, y + (2 - hs) * 7, hs, Theme.Dim2); cx += colW(ins[i]); }
         cx += 10;
         var outX = new float[outs.Length];
-        for (int i = 0; i < outs.Length; i++) { outX[i] = cx; _b.Text(outs[i], cx, y, 2, Theme.Dim2); cx += colW(outs[i]); }
+        for (int i = 0; i < outs.Length; i++) { outX[i] = cx; _b.Text(outs[i], cx, y + (2 - hs) * 7, hs, Theme.Dim2); cx += colW(outs[i]); }
         y += 20;
 
+        // as many rows as fit; a long table scrolls (wheel over it, or Up / Down follows the selected row)
         float rowH = 20;
         float avail = _H - BottomH - 10 - y;
+        int total = Level.Tests.Count;
         int maxRows = Math.Max(1, (int)(avail / rowH));
-        for (int r = 0; r < Level.Tests.Count && r < maxRows; r++)
+        if (total > maxRows) maxRows = Math.Max(1, maxRows - 1);
+        if (_scrollToRow && _selRow >= 0)
+        {
+            if (_selRow < _testScroll) _testScroll = _selRow;
+            if (_selRow >= _testScroll + maxRows) _testScroll = _selRow - maxRows + 1;
+        }
+        _scrollToRow = false;
+        _testScroll = Math.Clamp(_testScroll, 0, Math.Max(0, total - maxRows));
+        _testsTop = y;
+        for (int r = _testScroll; r < total && r < _testScroll + maxRows; r++)
         {
             var row = Level.Tests[r];
             var rr = new RectF(x, y, w, rowH);
@@ -1220,6 +1531,13 @@ public sealed class Game
             }
             y += rowH;
         }
+        if (total > maxRows)
+        {
+            int fails = _results?.Count(t => !t.Pass) ?? 0;
+            string more = $"ROWS {_testScroll + 1}-{Math.Min(total, _testScroll + maxRows)} OF {total} (WHEEL)";
+            _b.Text(more, x + 6, y + 4, 1.5f, Theme.Dim);
+            if (fails > 0) _b.Text($"{fails} FAIL", x + w - Batch2D.TextWidth($"{fails} FAIL", 1.5f), y + 4, 1.5f, Theme.Fail);
+        }
     }
 
     void DrawStatusBar()
@@ -1237,46 +1555,359 @@ public sealed class Game
         }
         string left = $"FLOOR {_layer + 1}/{Board.Height} (WHEEL, Q E)   {sim}   {hover}";
         _b.Text(left, 12, y + 9, 2, Theme.Dim2);
-        const string help = "DRAG WIRE  SHIFT-DRAG CUT  CLICK PLACE  RIGHT-CLICK REMOVE  RIGHT-DRAG ORBIT  R T G TURN";
+        string help = _pasting && _placingBlueprint ? "CLICK PLACE A COPY  R T G TURN  WHEEL FLOOR  ESC PUT AWAY"
+            : _pasting ? "CLICK PASTE  SHIFT+CLICK AGAIN  R T G TURN  WHEEL FLOOR  ESC STOP"
+            : _selectTool ? "DRAG BOX  WHEEL HEIGHT  CTRL+C COPY  CTRL+X CUT  CTRL+V PASTE  CTRL+B BLUEPRINT  DEL CLEAR"
+            : "DRAG WIRE  SHIFT-DRAG CUT  CLICK PLACE  RIGHT-CLICK REMOVE  RIGHT-DRAG ORBIT  R T G TURN";
         float hx = _W - Batch2D.TextWidth(help, 2) - 12;
         if (hx > 12 + Batch2D.TextWidth(left, 2) + 24) _b.Text(help, hx, y + 9, 2, Theme.Dim);
     }
 
+    /// <summary>Opens the level list on the chapter of the puzzle on the board.</summary>
+    void OpenLevels()
+    {
+        _levelPage = Levels.ChapterOf(Math.Max(0, _li));
+        _showLevels = true;
+    }
+
+    /// <summary>Shows the next (+1) or previous (-1) chapter in the level list, if it's open to play.</summary>
+    void PageLevels(int d)
+    {
+        int page = _levelPage + d;
+        if (page >= 0 && page < Levels.Chapters.Length && Unlocked(page * Levels.PerChapter)) _levelPage = page;
+    }
+
+    /// <summary>The level list: one chapter at a time, picked with the tabs (or Left / Right).</summary>
     void DrawLevelMenu()
     {
         _b.Rect(0, 0, _W, _H, Color4.Hex(0x05070B, 0.72f));
-        float w = MathF.Min(1100, _W - 80), h = MathF.Min(640, _H - 80);
-        float x = (_W - w) / 2, y = (_H - h) / 2;
+        int chapters = Levels.Chapters.Length;
+        int first = _levelPage * Levels.PerChapter, count = Math.Min(Levels.PerChapter, _levels.Count - first);
+        float w = MathF.Min(760, _W - 60), rowH = 50, tabH = 40;
+        float h = 90 + tabH + 50 + count * (rowH + 6) + 18;
+        float x = (_W - w) / 2, y = MathF.Max(20, (_H - h) / 2);
         _b.RoundRect(x, y, w, h, 10, Color4.Hex(0x1A1F2A));
         _b.RoundRectOutline(x, y, w, h, 10, 1.5f, Theme.PanelEdge);
         _b.Text("NOT", x + 24, y + 20, 5, Theme.Fail);
         _b.Text("A PUZZLE OF CUBES, WIRES AND ONE GATE", x + 130, y + 32, 2, Theme.Dim2);
 
-        float colW = (w - 48 - 2 * 20) / Levels.Chapters.Length;
+        // a tab per chapter: its number and how many of its puzzles are solved
+        float ty = y + 84, tw = (w - 48 - (chapters - 1) * 6) / chapters;
+        for (int ch = 0; ch < chapters; ch++)
+        {
+            int start = ch * Levels.PerChapter, page = ch;
+            int n = Math.Min(Levels.PerChapter, _levels.Count - start);
+            int solved = Enumerable.Range(start, n).Count(Solved);
+            bool open = Unlocked(start);
+            var r = new RectF(x + 24 + ch * (tw + 6), ty, tw, tabH);
+            bool hover = open && r.Contains(_mouse);
+            _b.RoundRect(r.X, r.Y, r.W, r.H, 5, ch == _levelPage ? Theme.ButtonSel : hover ? Theme.ButtonHi : Theme.Button.WithAlpha(open ? 1 : 0.4f));
+            _b.Text($"{ch + 1}", r.X + 10, r.Y + 13, 2, open ? Theme.Text : Theme.Dim);
+            string right = open ? $"{solved}/{n}" : "-";
+            _b.Text(right, r.X + r.W - Batch2D.TextWidth(right, 1.5f) - 8, r.Y + (r.H - 7 * 1.5f) / 2, 1.5f, solved == n ? Theme.Pass : Theme.Dim2);
+            if (open) _buttons.Add((r, () => _levelPage = page));
+        }
+        float cy = ty + tabH + 18;
+        _b.Text($"CHAPTER {_levelPage + 1}: {Levels.Chapters[_levelPage]}", x + 24, cy, 2, Theme.Text);
+        const string keys = "LEFT / RIGHT: CHAPTER";
+        _b.Text(keys, x + w - 24 - Batch2D.TextWidth(keys, 1.5f), cy + 2, 1.5f, Theme.Dim);
+        cy += 32;
+
+        for (int li = first; li < first + count; li++)
+        {
+            var lv = _levels[li];
+            bool open = Unlocked(li), solved = Solved(li);
+            var r = new RectF(x + 24, cy, w - 48, rowH);
+            bool hover = r.Contains(_mouse) && open;
+            _b.RoundRect(r.X, r.Y, r.W, r.H, 6, li == _li ? Theme.ButtonSel : hover ? Theme.ButtonHi : Theme.Button.WithAlpha(open ? 1 : 0.4f));
+            _b.Text($"{li + 1}", r.X + 12, r.Y + 18, 2, Theme.Dim);
+            _b.Text(lv.Name, r.X + 56, r.Y + 18, 2, solved ? Theme.Pass : open ? Theme.Text : Theme.Dim);
+            string detail = !open ? "LOCKED" : solved ? $"BEST {_save.Levels[lv.Id].Best} NOT  PAR {lv.Par}" : $"PAR {lv.Par} NOT";
+            _b.Text(detail, r.X + r.W - Batch2D.TextWidth(detail, 2) - 14, r.Y + 18, 2, solved ? Theme.Pass : Theme.Dim);
+            int k = li;
+            if (open) _buttons.Add((r, () => SwitchTo(k)));
+            cy += rowH + 6;
+        }
+    }
+
+    // ------------------------------------------------------------------ title screen
+
+    /// <summary>The puzzle CONTINUE opens: the one on the board, or (from the sandbox) the first unsolved one.</summary>
+    int ContinueIndex => _li >= 0 ? _li : FirstUnsolved;
+
+    void ToMenu()
+    {
+        SaveBoard();
+        if (_strokeSnap is not null) CancelStroke();
+        _showLevels = false;
+        if (_dialog != Dialog.None) CloseDialog();
+        _rightDown = _orbiting = _panning = _selDragging = _pasting = false;
+        _confirmClear = false;
+        _onMenu = true;
+        _menuSel = 0;
+        _menuSince = _time;
+    }
+
+    /// <summary>Leaves the title screen for a puzzle (-1: the sandbox), keeping the board and its undo if it's already open.</summary>
+    void OpenFromMenu(int li, bool showLevels = false)
+    {
+        if (li >= 0 && !Unlocked(li)) return;
+        if (li != _li) SwitchTo(li);
+        _onMenu = false;
+        if (showLevels) OpenLevels();
+        else _showLevels = false;
+    }
+
+    void MenuKey(Key key)
+    {
+        int n = Math.Max(1, _menuItems.Count);
+        switch (key)
+        {
+            case Key.Up: _menuSel = (_menuSel + n - 1) % n; break;
+            case Key.Down: _menuSel = (_menuSel + 1) % n; break;
+            case Key.Enter or Key.KeypadEnter or Key.Space:
+                if (_menuSel < _menuItems.Count) _menuItems[_menuSel].A();
+                break;
+            case Key.L: OpenFromMenu(ContinueIndex, showLevels: true); break;
+            case Key.S: OpenFromMenu(-1); break;
+        }
+    }
+
+    void DrawMainMenu()
+    {
+        _menuItems.Clear();
+        _b.Rect(0, 0, _W, _H, Color4.Hex(0x05070B, 0.7f));
+        float cx = _W / 2;
+
+        // the title
+        float y = MathF.Max(40, _H * 0.11f);
+        const float ts = 14;
+        _b.TextCentered("NOT", cx, y + 7 * ts / 2, ts, Theme.Fail);
+        y += 7 * ts + 24;
+        _b.TextCentered("A PUZZLE OF CUBES, WIRES AND ONE GATE", cx, y, 2.5f, Theme.Dim2);
+        y += 44;
+
+        // the choices
+        int solved = Enumerable.Range(0, _levels.Count).Count(Solved);
+        int ci = ContinueIndex;
+        bool started = solved > 0 || _save.Levels.Values.Any(s => s.Cubes.Count > 0);
+        float bw = 460, bh = 62;
+        MenuChoice(new RectF(cx - bw / 2, y, bw, bh), started ? "CONTINUE" : "PLAY",
+            $"{ci + 1}. {_levels[ci].Name}  -  {solved} OF {_levels.Count} SOLVED", () => OpenFromMenu(ci), primary: true);
+        y += bh + 12;
+        MenuChoice(new RectF(cx - bw / 2, y, bw, bh), "SELECT LEVEL", $"{_levels.Count} PUZZLES IN {Levels.Chapters.Length} CHAPTERS",
+            () => OpenFromMenu(ci, showLevels: true));
+        y += bh + 12;
+        MenuChoice(new RectF(cx - bw / 2, y, bw, bh), "SANDBOX", "AN OPEN BOARD WITH NO GOALS: BUILD WHAT YOU LIKE", () => OpenFromMenu(-1));
+        y += bh + 12;
+        MenuChoice(new RectF(cx - bw / 2, y, bw, bh), "QUIT", "", () => _win.Close());
+        y += bh + 34;
+
+        // progress: a square per puzzle, two chapters to a row, lit once it's solved; click one to open it
+        _b.TextCentered($"PROGRESS  {solved} / {_levels.Count}", cx, y, 2, Theme.Dim2);
+        y += 24;
+        const float sq = 24, gap = 5, chapGap = 40;
+        float chW = Levels.PerChapter * (sq + gap) - gap;
+        float left = cx - (2 * chW + chapGap) / 2;
+        string? tip = null;
         for (int ch = 0; ch < Levels.Chapters.Length; ch++)
         {
-            float cx = x + 24 + ch * (colW + 20), cy = y + 90;
-            _b.Text($"{ch + 1}. {Levels.Chapters[ch]}", cx, cy, 2, Theme.Dim2);
-            cy += 26;
+            float rx = left + (ch % 2) * (chW + chapGap), ry = y + ch / 2 * (sq + gap);
             for (int i = 0; i < Levels.PerChapter; i++)
             {
-                int li = ch * Levels.PerChapter + i;
-                if (li >= _levels.Count) break;
-                var lv = _levels[li];
-                bool open = Unlocked(li), solved = Solved(li);
-                var r = new RectF(cx, cy, colW, 50);
-                bool hover = r.Contains(_mouse) && open;
-                _b.RoundRect(r.X, r.Y, r.W, r.H, 6, li == _li ? Theme.ButtonSel : hover ? Theme.ButtonHi : Theme.Button.WithAlpha(open ? 1 : 0.4f));
-                _b.Text($"{li + 1}", r.X + 10, r.Y + 8, 2, Theme.Dim);
-                _b.Text(lv.Name, r.X + 44, r.Y + 8, 2, open ? Theme.Text : Theme.Dim);
-                string detail = !open ? "LOCKED" : solved ? $"SOLVED  {_save.Levels[lv.Id].Best} NOT  PAR {lv.Par}" : $"PAR {lv.Par} NOT";
-                _b.Text(detail, r.X + 44, r.Y + 28, 2, solved ? Theme.Pass : Theme.Dim);
-                if (open) _buttons.Add((r, () => SwitchTo(li)));
-                cy += 56;
+                int k = ch * Levels.PerChapter + i;
+                if (k >= _levels.Count) break;
+                var lv = _levels[k];
+                var r = new RectF(rx + i * (sq + gap), ry, sq, sq);
+                bool open = Unlocked(k), done = Solved(k), hover = r.Contains(_mouse);
+                var fill = done ? Theme.Pass : hover && open ? Theme.ButtonHi : open ? Theme.Button : Theme.Panel.WithAlpha(0.5f);
+                _b.RoundRect(r.X, r.Y, r.W, r.H, 4, fill);
+                if (k == ci) _b.RoundRectOutline(r.X - 2, r.Y - 2, r.W + 4, r.H + 4, 5, 2, Theme.Accent);
+                _b.TextCentered($"{k + 1}", r.X + r.W / 2, r.Y + r.H / 2, 1, done ? Theme.Bg : open ? Theme.Dim2 : Theme.Dim);
+                if (open) _buttons.Add((r, () => OpenFromMenu(k)));
+                if (hover)
+                    tip = $"{Levels.Chapters[ch]}  -  " + (!open ? $"{k + 1}. LOCKED: SOLVE {k}. {_levels[k - 1].Name} FIRST"
+                        : done ? $"{k + 1}. {lv.Name}: BEST {_save.Levels[lv.Id].Best} NOT, PAR {lv.Par}"
+                        : $"{k + 1}. {lv.Name}: PAR {lv.Par} NOT");
             }
         }
-        var sb = new RectF(x + w - 180, y + 22, 156, 36);
-        Button(sb, "SANDBOX", () => SwitchTo(-1), _li < 0);
+        y += (Levels.Chapters.Length + 1) / 2 * (sq + gap);
+        y += 18;
+        if (tip is not null) _b.TextCentered(tip, cx, y, 2, Theme.Text);
+
+        _b.TextCentered("UP/DOWN AND ENTER CHOOSE    L LEVELS    S SANDBOX    M RETURNS HERE FROM A BOARD", cx, _H - 26, 2, Theme.Dim);
+    }
+
+    void MenuChoice(RectF r, string label, string detail, Action action, bool primary = false)
+    {
+        int index = _menuItems.Count;
+        _menuItems.Add((r, action));
+        _buttons.Add((r, action));
+        bool sel = _menuSel == index;
+        var bg = primary ? (sel ? Theme.Accent : Theme.ButtonSel) : sel ? Theme.ButtonHi : Theme.Panel;
+        _b.RoundRect(r.X, r.Y, r.W, r.H, 10, bg);
+        _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 10, 1.5f, sel ? Theme.Accent : Theme.PanelEdge);
+        var fg = primary && sel ? Theme.Bg : Theme.Text;
+        if (detail.Length == 0) _b.TextCentered(label, r.X + r.W / 2, r.Y + r.H / 2, 3, fg);
+        else
+        {
+            _b.TextCentered(label, r.X + r.W / 2, r.Y + 22, 3, fg);
+            _b.TextCentered(detail, r.X + r.W / 2, r.Y + 46, 1.5f, primary && sel ? Theme.Bg.WithAlpha(0.75f) : Theme.Dim2);
+        }
+    }
+
+    // ------------------------------------------------------------------ sandbox designs
+
+    void OpenSave()
+    {
+        _nameInput = _designName.Length > 0 ? _designName : NextName("DESIGN", null);
+        _dialog = Dialog.Save;
+    }
+
+    /// <summary>Asks for a name to save the selected box (or, with none, the clipboard) as a blueprint.</summary>
+    void OpenSaveBlueprint()
+    {
+        var clip = Selection is var (min, max) ? Clip.Copy(_board, min, max) : _clip;
+        if (clip is null) { Toast("Select a box with something in it (3, then drag), or copy something, first.", Theme.Dim2); return; }
+        _blueprintToSave = clip;
+        _nameInput = NextName("BLUEPRINT", Designs.BlueprintFolder);
+        _dialog = Dialog.SaveBlueprint;
+    }
+
+    void OpenList(Dialog list)
+    {
+        if (_strokeSnap is not null) return;
+        _dialog = list;
+        _designList = Designs.List(DialogFolder);
+        _confirmDelete = "";
+        _listScroll = 0;
+    }
+
+    void CloseDialog() => _dialog = Dialog.None;
+
+    static string NextName(string stem, string? folder)
+    {
+        var taken = Designs.List(folder).ToHashSet();
+        int n = 1;
+        while (taken.Contains($"{stem} {n}")) n++;
+        return $"{stem} {n}";
+    }
+
+    void OnChar(char c)
+    {
+        if (!Saving || !Designs.NameChar(c) || _nameInput.Length >= Designs.MaxName) return;
+        if (c == ' ' && _nameInput.Length == 0) return;
+        _nameInput += char.ToUpperInvariant(c);
+    }
+
+    void SaveFromDialog()
+    {
+        var name = Designs.Clean(_nameInput);
+        if (name.Length == 0) return;
+        if (_dialog == Dialog.SaveBlueprint)
+        {
+            if (_blueprintToSave is not { } clip) return;
+            if (Designs.SaveClip(name, clip) is { } err) { Toast(err, Theme.Fail); return; }
+            CloseDialog();
+            Toast($"Saved blueprint {name}. B opens your blueprints, in any level.", Theme.Pass);
+            return;
+        }
+        if (Designs.Save(name, _board) is { } error) { Toast(error, Theme.Fail); return; }
+        _designName = name;
+        CloseDialog();
+        Toast($"Saved {name}.", Theme.Pass);
+    }
+
+    void OpenDesign(string name)
+    {
+        if (Designs.Read(name) is not { } d) { Toast($"Couldn't read {name}.", Theme.Fail); return; }
+        Edit(() => _board.Restore(d.Cubes));
+        _designName = name;
+        _selA = _selB = null;
+        _pasting = false;
+        CloseDialog();
+        Toast($"Opened {name} (Ctrl+Z goes back).", Theme.Dim2);
+    }
+
+    void CopyDesign(string name)
+    {
+        if (Designs.ToClip(name) is not { } clip) { Toast($"{name} is empty or can't be read.", Theme.Fail); return; }
+        _clip = clip;
+        CloseDialog();
+        Toast($"Copied {name}. Ctrl+V pastes it, here or in a puzzle.", Theme.Dim2);
+    }
+
+    /// <summary>Picks up a blueprint to place: it becomes the clipboard, and pasting starts.</summary>
+    void UseBlueprint(string name)
+    {
+        if (Designs.ToClip(name, Designs.BlueprintFolder) is not { } clip) { Toast($"{name} is empty or can't be read.", Theme.Fail); return; }
+        _clip = clip;
+        CloseDialog();
+        _pasting = _placingBlueprint = true;
+        _selectTool = false;
+        Toast($"{name}: click to place copies; R, T and G turn it; Esc puts it away.", Theme.Dim2);
+    }
+
+    void DeleteFromList(string name)
+    {
+        if (_confirmDelete != name) { _confirmDelete = name; return; }
+        Designs.Delete(name, DialogFolder);
+        if (!ForBlueprints && _designName == name) _designName = "";
+        _designList = Designs.List(DialogFolder);
+        _confirmDelete = "";
+    }
+
+    void DrawDialog()
+    {
+        _b.Rect(0, 0, _W, _H, Color4.Hex(0x05070B, 0.72f));
+        float w = MathF.Min(620, _W - 80);
+        if (Saving)
+        {
+            float h = 190, x = (_W - w) / 2, y = (_H - h) / 2;
+            _b.RoundRect(x, y, w, h, 10, Color4.Hex(0x1A1F2A));
+            _b.RoundRectOutline(x, y, w, h, 10, 1.5f, Theme.PanelEdge);
+            _b.Text(ForBlueprints ? "SAVE BLUEPRINT" : "SAVE DESIGN", x + 24, y + 20, 3, Theme.Text);
+            if (ForBlueprints && _blueprintToSave is { } bp)
+                _b.Text($"{bp.Cubes.Count} CUBES, {bp.Size.X} x {bp.Size.Y} x {bp.Size.Z}", x + w - 24 - Batch2D.TextWidth($"{bp.Cubes.Count} CUBES, {bp.Size.X} x {bp.Size.Y} x {bp.Size.Z}", 2), y + 28, 2, Theme.Dim2);
+            var field = new RectF(x + 24, y + 68, w - 48, 40);
+            _b.RoundRect(field.X, field.Y, field.W, field.H, 6, Color4.Hex(0x0E1016));
+            _b.RoundRectOutline(field.X, field.Y, field.W, field.H, 6, 1.5f, Theme.Accent);
+            string caret = (int)(_time * 2) % 2 == 0 ? "_" : "";
+            _b.Text(_nameInput + caret, field.X + 12, field.Y + 12, 2, Theme.Text);
+            string name = Designs.Clean(_nameInput);
+            bool replace = Designs.Exists(name, DialogFolder);
+            if (replace) _b.Text($"{name} IS ALREADY SAVED: SAVING REPLACES IT", x + 24, y + 116, 2, Theme.Warn);
+            Button(new RectF(x + w - 24 - 130, y + h - 52, 130, 34), replace ? "REPLACE" : "SAVE", SaveFromDialog, enabled: name.Length > 0);
+            Button(new RectF(x + w - 24 - 130 - 10 - 110, y + h - 52, 110, 34), "CANCEL", CloseDialog);
+            return;
+        }
+
+        const float rowH = 40;
+        int fit = Math.Max(1, (int)((MathF.Min(560, _H - 80) - 130) / rowH));
+        int shown = Math.Min(fit, Math.Max(1, _designList.Count));
+        _listScroll = Math.Clamp(_listScroll, 0, Math.Max(0, _designList.Count - fit));
+        float lh = 130 + shown * rowH, lx = (_W - w) / 2, ly = (_H - lh) / 2;
+        _b.RoundRect(lx, ly, w, lh, 10, Color4.Hex(0x1A1F2A));
+        _b.RoundRectOutline(lx, ly, w, lh, 10, 1.5f, Theme.PanelEdge);
+        _b.Text(ForBlueprints ? "BLUEPRINTS" : "LOAD DESIGN", lx + 24, ly + 20, 3, Theme.Text);
+        float ry = ly + 64;
+        if (_designList.Count == 0)
+            _b.Text(ForBlueprints ? "NO BLUEPRINTS YET: SELECT A BOX (3) AND PRESS CTRL+B." : "NO SAVED DESIGNS YET: BUILD SOMETHING AND PRESS SAVE.", lx + 24, ry + 12, 2, Theme.Dim2);
+        int buttons = ForBlueprints ? 1 : 2;
+        for (int i = _listScroll; i < _designList.Count && i < _listScroll + fit; i++)
+        {
+            string n = _designList[i];
+            var open = new RectF(lx + 24, ry, w - 48 - buttons * 108, rowH - 6);
+            Button(open, "", ForBlueprints ? () => UseBlueprint(n) : () => OpenDesign(n));
+            _b.Text(n, open.X + 12, open.Y + 10, 2, !ForBlueprints && n == _designName ? Theme.Accent : Theme.Text);
+            float bx = open.X + open.W + 8;
+            if (!ForBlueprints) { Button(new RectF(bx, ry, 100, rowH - 6), "COPY", () => CopyDesign(n)); bx += 108; }
+            Button(new RectF(bx, ry, 100, rowH - 6), _confirmDelete == n ? "SURE?" : "DELETE", () => DeleteFromList(n), selected: _confirmDelete == n);
+            ry += rowH;
+        }
+        if (_designList.Count > fit) _b.Text($"{_listScroll + 1}-{Math.Min(_designList.Count, _listScroll + fit)} OF {_designList.Count}  (WHEEL SCROLLS)", lx + 24, ly + lh - 42, 2, Theme.Dim);
+        _b.Text(ForBlueprints ? "CLICK ONE TO PLACE IT; WORKS IN EVERY LEVEL" : "CLICK A NAME TO OPEN IT; COPY TAKES IT TO PASTE", lx + 24, ly + lh - 24, 2, Theme.Dim);
+        Button(new RectF(lx + w - 24 - 110, ly + 16, 110, 32), "CLOSE", CloseDialog);
     }
 
     void DrawToast()

@@ -115,6 +115,21 @@ public static class Orient
     /// <summary>The orientation after a quarter turn about a world axis (0 X, 1 Y, 2 Z); negative turns the other way.</summary>
     public static int Rotate(int o, int axis, bool negative) => Turn[o, axis * 2 + (negative ? 1 : 0)];
 
+    /// <summary>A cell offset turned by orientation o.</summary>
+    public static Int3 TurnCell(int o, Int3 v) => Apply(Mats[o], v);
+
+    /// <summary>The orientation of a cube in orientation r after the whole of it is turned by o.</summary>
+    public static int Compose(int o, int r)
+    {
+        for (int n = 0; n < Count; n++)
+        {
+            bool same = true;
+            for (int f = 0; f < 6 && same; f++) same = Map(n, f) == Map(o, Map(r, f));
+            if (same) return n;
+        }
+        return r;
+    }
+
     /// <summary>A direction in the cube's own frame turned into the world.</summary>
     public static Vector3 Apply(int o, Vector3 v)
     {
