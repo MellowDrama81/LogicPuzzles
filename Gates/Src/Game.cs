@@ -1818,12 +1818,12 @@ public sealed class Game
 
         // the title: a gate stepping through its four outputs, and the name
         float titleY = MathF.Max(36, _H * 0.13f);
-        const float hr = 12, gz = 62;
-        var (tw, th) = HexTextSize("GATES", hr);
+        const float hr = 15, gz = 62;
+        var (tw, th) = WireTextSize("GATES", hr);
         float total = gz * 2 + 48 + tw;
         var gp = new Vector2(cx - total / 2 + gz, titleY + th / 2);
         DrawTitleGate(gp, gz);
-        DrawHexText("GATES", cx - total / 2 + gz * 2 + 48, titleY, hr, Theme.Accent);
+        DrawWireText("GATES", cx - total / 2 + gz * 2 + 48, titleY, hr, Theme.On);
         float y = titleY + th + 30;
         _b.TextCentered("LOGIC ON A HEX BOARD", cx, y, 2.5f, Theme.Dim2);
         y += 46;
@@ -1881,44 +1881,67 @@ public sealed class Game
     }
 
     /// <summary>
-    /// Letters made for the honeycomb rather than copied from a square font. Each is 3 columns of flat-topped hexes:
-    /// the outer columns hold four hexes (half-rows 1, 3, 5, 7), the middle column sits half a row off them (half-rows
-    /// 0, 2, 4, 6, 8). So a bar is two corner hexes with the middle one raised (a top) or lowered (a bottom), and
-    /// every stroke is a chain of hexes that share a side: nothing joins only at a corner, so nothing looks broken.
-    /// Entries are (column, half-row).
+    /// The title's letters, wired on a patch of board: each is W columns of flat-topped hexes, and a letter is a few
+    /// wires, each a chain of neighbouring cells. Even columns hold half-rows 1, 3, 5, 7, odd columns half-rows 0, 2,
+    /// 4, 6, 8, so a wire runs straight up and down or at 30 degrees, as wires on the board do. Cells are (column, half-row).
     /// </summary>
-    static readonly Dictionary<char, (int C, int H)[]> HexGlyphs = new()
+    static readonly Dictionary<char, (int W, (int C, int H)[][] Wires)> WireGlyphs = new()
     {
-        ['G'] = [(0, 1), (0, 3), (0, 5), (0, 7), (1, 0), (2, 1), (1, 8), (2, 7), (2, 5)],
-        ['A'] = [(0, 1), (0, 3), (0, 5), (0, 7), (2, 1), (2, 3), (2, 5), (2, 7), (1, 0), (1, 4)],
-        ['T'] = [(0, 1), (1, 0), (2, 1), (1, 2), (1, 4), (1, 6), (1, 8)],
-        ['E'] = [(0, 1), (0, 3), (0, 5), (0, 7), (1, 0), (2, 1), (1, 4), (1, 8), (2, 7)],
-        ['S'] = [(0, 1), (1, 0), (2, 1), (0, 3), (1, 4), (2, 5), (2, 7), (1, 8), (0, 7)],
+        ['G'] = (3, [[(2, 1), (1, 0), (0, 1), (0, 3), (0, 5), (0, 7), (1, 8), (2, 7), (2, 5), (1, 4)]]),
+        ['A'] = (3, [[(0, 7), (0, 5), (0, 3), (0, 1), (1, 0), (2, 1), (2, 3), (2, 5), (2, 7)], [(0, 5), (1, 4), (2, 5)]]),
+        ['T'] = (3, [[(0, 1), (1, 0), (2, 1)], [(1, 0), (1, 2), (1, 4), (1, 6), (1, 8)]]),
+        ['E'] = (3, [[(2, 1), (1, 0), (0, 1), (0, 3), (0, 5), (0, 7), (1, 8), (2, 7)], [(0, 5), (1, 4)]]),
+        ['S'] = (3, [[(2, 1), (1, 0), (0, 1), (0, 3), (1, 4), (2, 5), (2, 7), (1, 8), (0, 7)]]),
     };
 
+    const int WireTextHalfRows = 9;
+
+    /// <summary>Columns a character takes in <see cref="WireGlyphs"/> letters, without the gap after it.</summary>
+    static int WireGlyphWidth(char ch) => WireGlyphs.TryGetValue(ch, out var g) ? g.W : 3;
+
     /// <summary>
-    /// Width and height of text drawn by <see cref="DrawHexText"/> with hexes of circumradius r: letters 3 columns
-    /// wide (1.5r apart) with a column's gap, 9 half-rows tall.
+    /// Width and height of text drawn by <see cref="DrawWireText"/> with hexes of circumradius r: columns 1.5r apart,
+    /// a column's gap between letters, 9 half-rows tall.
     /// </summary>
-    static (float W, float H) HexTextSize(string s, float r)
+    static (float W, float H) WireTextSize(string s, float r)
     {
-        int cols = Math.Max(1, s.Length * 4 - 1);
-        return ((cols - 1) * 1.5f * r + 2 * r, 5 * MathF.Sqrt(3) * r);
+        int cols = -1;
+        foreach (char ch in s) cols += WireGlyphWidth(ch) + 1;
+        cols = Math.Max(1, cols);
+        return ((cols - 1) * 1.5f * r + 2 * r, (WireTextHalfRows + 1) / 2f * MathF.Sqrt(3) * r);
     }
 
-    /// <summary>Draws text in <see cref="HexGlyphs"/> letters (other characters leave a gap).</summary>
-    void DrawHexText(string s, float x, float y, float r, Color4 c)
+    /// <summary>Draws text in <see cref="WireGlyphs"/> letters, lit wires on board tiles (other characters leave a gap).</summary>
+    void DrawWireText(string s, float x, float y, float r, Color4 c)
     {
-        float rowH = MathF.Sqrt(3) * r;
-        for (int i = 0; i < s.Length; i++)
+        float rowH = MathF.Sqrt(3) * r, t = r * 0.4f;
+        int col = 0;
+        foreach (char ch in s)
         {
-            if (!HexGlyphs.TryGetValue(s[i], out var glyph)) continue;
-            foreach (var (gc, gh) in glyph)
+            if (WireGlyphs.TryGetValue(ch, out var glyph))
             {
-                var p = new Vector2(x + r + (i * 4 + gc) * 1.5f * r, y + rowH / 2 + gh * rowH / 2);
-                HexFill(p, r * 1.16f, c.WithAlpha(0.13f));   // a soft halo, so the letters glow a little
-                HexFill(p, r * 0.93f, c);
+                int at = col;
+                Vector2 P((int C, int H) q) => new(x + r + (at + q.C) * 1.5f * r, y + rowH / 2 + q.H * rowH / 2);
+                // the tiles the letter is wired on
+                for (int gc = 0; gc < glyph.W; gc++)
+                    for (int gh = 0; gh < WireTextHalfRows; gh++)
+                        if ((gc + gh) % 2 == 1)
+                        {
+                            var p = P((gc, gh));
+                            HexFill(p, r * 0.96f, Theme.Board);
+                            _b.Circle(p.X, p.Y, MathF.Max(1, r * 0.06f), Theme.Hole, 6);
+                        }
+                // the wires: a soft glow, then the wire, with round joints and ends
+                foreach (var (width, wc) in new[] { (t * 2.2f, c.WithAlpha(0.12f)), (t, c) })
+                    foreach (var wire in glyph.Wires)
+                        for (int i = 0; i < wire.Length; i++)
+                        {
+                            var p = P(wire[i]);
+                            if (i > 0) _b.Line(P(wire[i - 1]), p, width, wc);
+                            _b.Circle(p.X, p.Y, width / 2, wc, 14);
+                        }
             }
+            col += WireGlyphWidth(ch) + 1;
         }
     }
 
