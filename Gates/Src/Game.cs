@@ -86,6 +86,8 @@ public sealed class Game
     readonly List<(RectF R, Action A)> _buttons = new();
     readonly List<(RectF R, int Row)> _rowRects = new();
     bool _showLevels;
+    /// <summary>The chapter the level menu shows, or -1 to open it on the current puzzle's chapter.</summary>
+    int _levelPage = -1;
     bool _onMenu = true;                      // the title screen, shown on start and by M / MENU
     int _menuSel;                             // the highlighted menu choice (arrow keys, hover)
     readonly List<(RectF R, Action A)> _menuItems = new();
@@ -600,6 +602,8 @@ public sealed class Game
             case Key.RightBracket: _speedIdx = Math.Min(Speeds.Length - 1, _speedIdx + 1); break;
             case Key.T: RunTests(); break;
             case Key.L when !Ctrl: _showLevels = !_showLevels; break;
+            case Key.Left when _showLevels: PageLevels(-1); break;
+            case Key.Right when _showLevels: PageLevels(1); break;
             case Key.Home: FitView(); break;
             case Key.PageUp: PrevLevel(); break;
             case Key.PageDown: NextLevel(); break;
@@ -612,8 +616,11 @@ public sealed class Game
         _naming += char.ToUpperInvariant(ch);
     }
 
-    /// <summary>Whether a puzzle can be opened: the first always, each later one once the one before it is solved. The sandbox is always open.</summary>
-    bool Unlocked(int li) => li <= 0 || _save.For(_levels[li - 1].Id).Solved;
+    /// <summary>
+    /// Whether a puzzle can be opened: the first always, each later one once the one before it is solved, and any one
+    /// already solved (so a puzzle added before it later doesn't lock it again). The sandbox is always open.
+    /// </summary>
+    bool Unlocked(int li) => li <= 0 || _save.For(_levels[li - 1].Id).Solved || _save.For(_levels[li].Id).Solved;
 
     /// <summary>The last puzzle that can be opened.</summary>
     int LastUnlocked
@@ -644,7 +651,7 @@ public sealed class Game
         if (_dirty) Recompile();
         if (_toastT > 0) _toastT -= dt;
         _time += dt;
-        if (_onMenu) return;   // the arrow keys move the menu's highlight, and the board waits
+        if (_onMenu || _showLevels) return;   // the arrow keys move the menu's highlight (or chapter), and the board waits
 
         float pan = 600 * (float)dt / _zoom;
         if (Down(Key.Left)) _cam.X -= pan;
@@ -690,6 +697,7 @@ public sealed class Game
         DrawTopBar();
         DrawSidebar();
         DrawStatusBar();
+        if (!_showLevels) _levelPage = -1;
         if (_showLevels || _showBlueprints || _showChips || _showSaves || _naming is not null)
         {
             _buttons.Clear();
@@ -1688,17 +1696,51 @@ public sealed class Game
         Button(new RectF(px + pw - 24 - 100 - 10 - 100, py + ph - 44, 100, 30), "CANCEL", CancelNaming, scale: Small);
     }
 
+    /// <summary>Shows the next (+1) or previous (-1) chapter in the level menu, if it's open to play.</summary>
+    void PageLevels(int d)
+    {
+        int page = (_levelPage < 0 ? Levels.ChapterOf(_li) : _levelPage) + d;
+        if (page >= 0 && page < Levels.Chapters.Length && Unlocked(Levels.ChapterStart(page))) _levelPage = page;
+    }
+
+    /// <summary>The level menu: one chapter at a time, picked with the tabs (or Left / Right), opening on the current puzzle's.</summary>
     void DrawLevelMenu()
     {
         _b.Rect(0, 0, _W, _H, new Color4(0, 0, 0, 0.65f));
-        float pw = 560, rowH = 40;
-        float ph = 80 + (_levels.Count + 1) * (rowH + 6);
+        if (_levelPage < 0) _levelPage = Levels.ChapterOf(Math.Max(0, _li));
+        int chapters = Levels.Chapters.Length;
+        int first = Levels.ChapterStart(_levelPage), count = Math.Min(Levels.PerChapter, _levels.Count - first);
+        float pw = 640, rowH = 40, tabH = 40;
+        float ph = 66 + tabH + 50 + (count + 1) * (rowH + 6) + 14;
         float px = (_W - pw) / 2, py = MathF.Max(20, (_H - ph) / 2);
         _b.RoundRect(px, py, pw, ph, 10, Theme.Panel);
         _b.RoundRectOutline(px, py, pw, ph, 10, 1, Theme.PanelEdge);
         _b.Text("LEVELS", px + 24, py + 22, 3, Theme.Accent);
-        float y = py + 66;
-        for (int i = 0; i < _levels.Count; i++)
+
+        // a tab per chapter: its number and how many of its puzzles are solved
+        float tw = (pw - 48 - (chapters - 1) * 6) / chapters;
+        for (int ch = 0; ch < chapters; ch++)
+        {
+            int start = Levels.ChapterStart(ch), page = ch;
+            int n = Math.Min(Levels.PerChapter, _levels.Count - start);
+            int solved = _levels.Skip(start).Take(n).Count(l => _save.For(l.Id).Solved);
+            bool open = Unlocked(start);
+            var r = new RectF(px + 24 + ch * (tw + 6), py + 66, tw, tabH);
+            bool hover = open && r.Contains(_mouse);
+            _b.RoundRect(r.X, r.Y, r.W, r.H, 5, ch == _levelPage ? Theme.ButtonSel : hover ? Theme.ButtonHi : open ? Theme.Button : Theme.Panel);
+            _b.Text($"{ch + 1}", r.X + 10, r.Y + 13, 2, open ? Theme.Text : Theme.Dim);
+            string right = open ? $"{solved}/{n}" : "-";
+            _b.Text(right, r.X + r.W - Batch2D.TextWidth(right, Small) - 8, r.Y + (r.H - 7 * Small) / 2, Small,
+                solved == n ? Theme.Pass : Theme.Dim2);
+            _buttons.Add((r, () => { if (open) _levelPage = page; }));
+        }
+        float y = py + 66 + tabH + 16;
+        _b.Text($"CHAPTER {_levelPage + 1}: {Levels.Chapters[_levelPage]}", px + 24, y, 2, Theme.Text);
+        string keys = "LEFT / RIGHT: CHAPTER";
+        _b.Text(keys, px + pw - 24 - Batch2D.TextWidth(keys, Small), y + 2, Small, Theme.Dim);
+        y += 34;
+
+        for (int i = first; i < first + count; i++)
         {
             int k = i;
             var lv = _levels[i];
@@ -1794,7 +1836,7 @@ public sealed class Game
         MenuChoice(new RectF(cx - bw / 2, y, bw, bh), started ? "CONTINUE" : "PLAY",
             $"{ci + 1}. {_levels[ci].Name}  -  {solved} OF {_levels.Count} SOLVED", () => OpenFromMenu(ci), primary: true);
         y += bh + 12;
-        MenuChoice(new RectF(cx - bw / 2, y, bw, bh), "SELECT LEVEL", $"{_levels.Count} PUZZLES, FROM NOT TO A LATCH",
+        MenuChoice(new RectF(cx - bw / 2, y, bw, bh), "SELECT LEVEL", $"{_levels.Count} PUZZLES IN {Levels.Chapters.Length} CHAPTERS, FROM A WIRE TO AN ACCUMULATOR",
             () => OpenFromMenu(ci, showLevels: true));
         y += bh + 12;
         MenuChoice(new RectF(cx - bw / 2, y, bw, bh), "SANDBOX", "AN OPEN BOARD WITH NO EDGES AND NO GOALS", () => OpenFromMenu(-1));
@@ -1805,15 +1847,21 @@ public sealed class Game
         // progress: a hex per puzzle, lit once it's solved; click one to open it
         _b.TextCentered($"PROGRESS  {solved} / {_levels.Count}", cx, y, 1.5f, Theme.Dim2);
         y += 30;
-        const float pr = 17, step = pr * 2.1f;
-        float px0 = cx - (_levels.Count - 1) * step / 2;
+        // rows of whole chapters, as many as fit across, with a gap between chapters
+        const float pr = 12, step = pr * 2.1f, chapGap = 12;
+        int perRow = Levels.PerChapter;
+        while (perRow * 2 <= _levels.Count && (perRow * 2) * step + (perRow * 2 / Levels.PerChapter - 1) * chapGap < _W - 80) perRow *= 2;
+        int rowsN = (_levels.Count + perRow - 1) / perRow;
+        float rowW = (perRow - 1) * step + (perRow / Levels.PerChapter - 1) * chapGap;
+        float rowStep = pr * 2 + pr * 0.9f + 8;
         string? tip = null;
         for (int i = 0; i < _levels.Count; i++)
         {
-            int k = i;
+            int k = i, col = i % perRow, row = i / perRow;
             var lv = _levels[i];
             var s = _save.For(lv.Id);
-            var c = new Vector2(px0 + i * step, y + (i % 2 == 0 ? 0 : pr * 0.9f));   // staggered like a hex row
+            var c = new Vector2(cx - rowW / 2 + col * step + col / Levels.PerChapter * chapGap,
+                                y + row * rowStep + (col % 2 == 0 ? 0 : pr * 0.9f));   // staggered like a hex row
             var r = new RectF(c.X - pr, c.Y - pr, pr * 2, pr * 2);
             bool open = Unlocked(i);
             bool hover = r.Contains(_mouse);
@@ -1825,6 +1873,7 @@ public sealed class Game
                 tip = open ? $"{i + 1}. {lv.Name}  -  PAR {lv.Par}" + (s.Solved ? $"  BEST {s.Best}" : "  NOT SOLVED")
                            : $"{i + 1}. LOCKED  -  SOLVE {i}. {_levels[i - 1].Name} FIRST";
         }
+        y += (rowsN - 1) * rowStep;
         y += pr * 2 + 26;
         if (tip is not null) _b.TextCentered(tip, cx, y, 1.5f, Theme.Text);
 

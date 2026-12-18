@@ -42,21 +42,113 @@ static class SelfTest
     // or several of those joined with + (a wired-OR net).
     static readonly Dictionary<string, string[]> Solutions = new()
     {
+        ["wire"] = ["o0=i0"],
         ["not"] = ["g0 A=i0", "o0=g0.00"],
         ["and"] = ["g0 A=i0 B=i1", "o0=g0.11"],
         ["nor"] = ["g0 A=i0 B=i1", "o0=g0.00"],
         ["or"] = ["g0 A=i0 B=i1", "o0=g0.01+g0.10+g0.11"],
         ["xor"] = ["g0 A=i0 B=i1", "o0=g0.01+g0.10"],
         ["nand"] = ["g0 A=i0 B=i1", "o0=g0.00+g0.01+g0.10"],
+        ["xnor"] = ["g0 A=i0 B=i1", "o0=g0.00+g0.11"],
+
+        ["swap"] = ["o0=i1", "o1=i0"],
         ["half"] = ["g0 A=i0 B=i1", "o0=g0.01+g0.10", "o1=g0.11"],
+        ["cmp1"] = ["g0 A=i0 B=i1", "o0=g0.01", "o1=g0.00+g0.11", "o2=g0.10"],
+        ["decode"] = ["g0 A=i0 B=i1", "o0=g0.00", "o1=g0.10", "o2=g0.01", "o3=g0.11"],
+        ["nots"] = ["g0 A=i0", "g1 A=i1", "o0=g0.00", "o1=g1.00"],
+        ["hsub"] = ["g0 A=i0 B=i1", "g1 A=i0 B=i1", "o0=g0.01+g0.10", "o1=g1.01"],
+        ["andor"] = ["g0 A=i0 B=i1", "g1 A=i0 B=i1", "o0=g0.11", "o1=g1.01+g1.10+g1.11"],
+        ["four"] = ["g0 A=i0 B=i1", "g1 A=i0 B=i1", "g2 A=i0 B=i1", "o0=g0.11", "o1=g1.01+g1.10+g1.11", "o2=g0.01+g0.10", "o3=g0.00+g2.01+g2.10"],
+
         ["and3"] = ["g0 A=i0 B=i1", "g1 A=g0.11 B=i2", "o0=g1.11"],
+        ["nor3"] = ["g0 A=i0 B=i1", "g1 A=g0.00 B=i2", "o0=g1.10"],
+        ["major"] = ["g0 A=i0 B=i1", "g1 A=g0.01+g0.10 B=i2", "o0=g0.11+g1.11"],
         ["mux"] = ["g0 A=i0 B=i1", "g1 A=i0 B=i2", "o0=g0.01+g1.11"],
         ["xor3"] = ["g0 A=i0 B=i1", "g1 A=g0.01+g0.10 B=i2", "o0=g1.01+g1.10"],
         ["full"] = ["g0 A=i0 B=i1", "g1 A=g0.01+g0.10 B=i2", "o0=g1.01+g1.10", "o1=g0.11+g1.11"],
+        ["alike"] = ["g0 A=i0 B=i1", "g1 A=i0 B=i2", "g2 A=g0.00+g0.11 B=g1.00+g1.11", "o0=g2.11"],
+        ["onehot"] = ["g0 A=i0 B=i1", "g1 A=g0.00 B=i2+g0.11", "o0=g1.00+g1.11"],
+
+        ["and4"] = ["g0 A=i0 B=i1", "g1 A=i2 B=i3", "g2 A=g0.11 B=g1.11", "o0=g2.11"],
+        ["xor4"] = ["g0 A=i0 B=i1", "g1 A=i2 B=i3", "g2 A=g0.01+g0.10 B=g1.01+g1.10", "o0=g2.01+g2.10"],
         ["eq2"] = ["g0 A=i0 B=i2", "g1 A=i1 B=i3", "g2 A=g0.00+g0.11 B=g1.00+g1.11", "o0=g2.11"],
-        ["decode"] = ["g0 A=i0 B=i1", "o0=g0.00", "o1=g0.10", "o2=g0.01", "o3=g0.11"],
+        ["gt2"] = ["g0 A=i0 B=i2", "g1 A=i1 B=i3", "g2 A=g0.00+g0.11 B=g1.10", "o0=g0.10+g2.11"],
+        ["inc3"] = ["g0 A=i1 B=i2", "g1 A=i0 B=g0.11", "g2 A=i2", "o0=g1.01+g1.10", "o1=g0.01+g0.10", "o2=g2.00"],
+        ["add2"] = ["g0 A=i1 B=i3", "g1 A=i0 B=i2", "g2 A=g1.01+g1.10 B=g0.11", "o0=g1.11+g2.11", "o1=g2.01+g2.10", "o2=g0.01+g0.10"],
+        ["count4"] = ["g0 A=i0 B=i1", "g1 A=i2 B=i3", "g2 A=g0.01+g0.10 B=g1.01+g1.10", "g3 A=g0.11 B=g1.11",
+                      "o0=g3.11", "o1=g3.01+g3.10+g2.11", "o2=g2.01+g2.10"],
+        ["mux4"] = ["g0 A=i0 B=i1", "g1 A=g0.00 B=i2", "g2 A=g0.01 B=i3", "g3 A=g0.10 B=i4", "g4 A=g0.11 B=i5", "o0=g1.11+g2.11+g3.11+g4.11"],
+
+        ["sticky"] = ["g0 A=i0 B=g0.01+g0.10+g0.11", "o0=g0.01"],
         ["latch"] = ["g0 A=i1 B=i0", "g1 A=i1 B=g0.01+g1.01", "o0=g0.01+g1.01"],
+        ["hold"] = ["g0 A=i1 B=i0", "g1 A=i1 B=g0.11+g1.01", "o0=g0.11"],
+        ["rw"] = ["g0 A=i1 B=i0", "g1 A=i1 B=g0.11+g1.01", "g2 A=i2 B=g0.11", "o0=g2.11"],
+        ["reg2"] = ["g0 A=i2 B=i0", "g1 A=i2 B=g0.11+g1.01", "g2 A=i2 B=i1", "g3 A=i2 B=g2.11+g3.01", "o0=g0.11", "o1=g2.11"],
+        ["order"] = ["g0 A=i0 B=g0.01+g0.10+g0.11", "g1 A=g0.01 B=i1", "g2 A=g1.11 B=g2.01+g2.10+g2.11", "o0=g2.01"],
+        ["dff"] = [.. Dff("g0", "g1", "g2", "g3", "i0", "i1"), "o0=g2.11"],
+        ["toggle"] = [.. Toggle("g0", "g1", "g2", "i0"), "o0=g0.01"],
+
+        ["neg3"] = ["g0 A=i1 B=i2", "g1 A=i0 B=g0.00", "o0=g1.00+g1.11", "o1=g0.01+g0.10", "o2=i2"],
+        ["fsub"] = ["g0 A=i0 B=i1", "g1 A=g0.00+g0.11 B=i2", "g2 A=g0.00 B=i2", "o0=g1.00+g1.11", "o1=g0.01+g2.11"],
+        ["cmp2"] = ["g0 A=i0 B=i2", "g1 A=i1 B=i3", "g2 A=g0.00+g0.11 B=g1.01+g1.10", "g3 A=g2.11 B=i3",
+                    "o0=g0.01+g3.11", "o1=g2.10", "o2=g0.10+g3.10"],
+        ["sub2"] = ["g0 A=i1 B=i3", "g1 A=i1 B=i3", "g2 A=i0 B=i2", "g3 A=g2.00+g2.11 B=g1.01", "g4 A=g2.00 B=g1.01",
+                    "o0=g3.00+g3.11", "o1=g0.01+g0.10", "o2=g2.01+g4.11"],
+        ["add3"] = ["g0 A=i2 B=i5", "g1 A=i1 B=i4", "g2 A=g1.01+g1.10 B=g0.11", "g3 A=i0 B=i3", "g4 A=g3.01+g3.10 B=g1.11+g2.11",
+                    "o0=g3.11+g4.11", "o1=g4.01+g4.10", "o2=g2.01+g2.10", "o3=g0.01+g0.10"],
+        ["prime"] = ["g0 A=i0 B=i1", "g1 A=i2 B=i3", "g2 A=g1.11 B=g0.11", "g3 A=g1.10 B=g0.00", "g4 A=g1.01 B=i1", "o0=g2.10+g3.11+g4.11"],
+        ["max2"] = ["g0 A=i0 B=i2", "g1 A=i1 B=i3", "g2 A=g1.10 B=g0.01", "g3 A=g1.01 B=g0.10", "g4 A=i0 B=i2",
+                    "o0=g4.01+g4.10+g4.11", "o1=g1.11+g2.10+g3.10"],
+        ["mul2"] = ["g0 A=i1 B=i3", "g1 A=i0 B=i3", "g2 A=i1 B=i2", "g3 A=g1.11 B=g2.11", "g4 A=i0 B=i2", "g5 A=g4.11 B=g3.11",
+                    "o0=g5.11", "o1=g5.01+g5.10", "o2=g3.01+g3.10", "o3=g0.11"],
+
+        ["pstream"] = ["g0 A=g3.11 B=i0", .. Dff("g1", "g2", "g3", "g4", "g0.01+g0.10", "i1"), "o0=g3.11"],
+        ["count2"] = [.. Toggle("g0", "g1", "g2", "i0"), .. FallToggle("g3", "g4", "g5", "g0.01"), "o0=g3.11", "o1=g0.01"],
+        ["down2"] = [.. Toggle("g0", "g1", "g2", "i0"), .. Toggle("g3", "g4", "g5", "g0.01"), "o0=g3.01", "o1=g0.01"],
+        ["snap"] = [.. Dff("g0", "g1", "g2", "g3", "i0", "i2"), .. Dff("g4", "g5", "g6", "g7", "i1", "i2"), "o0=g2.11", "o1=g6.11"],
+        ["shift2"] = [.. Dff("g0", "g1", "g2", "g3", "i0", "i1"), .. Dff("g4", "g5", "g6", "g7", "g2.11", "i1"), "o0=g2.11", "o1=g6.11"],
+        ["pause"] = ["g0 A=g3.11 B=i0", .. Dff("g1", "g2", "g3", "g4", "g0.01+g0.10", "i1"), .. FallToggle("g5", "g6", "g7", "g3.11"),
+                     "o0=g5.11", "o1=g3.11"],
+        ["twice"] = [.. Dff("g0", "g1", "g2", "g3", "i0", "i1"), .. Dff("g4", "g5", "g6", "g7", "g2.11", "i1"), "g8 A=g2.11 B=g6.11", "o0=g8.11"],
+        ["count3"] = [.. Toggle("g0", "g1", "g2", "i0"), .. FallToggle("g3", "g4", "g5", "g0.01"), .. FallToggle("g6", "g7", "g8", "g3.11"),
+                      "o0=g6.11", "o1=g3.11", "o2=g0.01"],
+
+        ["decode8"] = ["g0 A=i1 B=i2", "g1 A=g0.00 B=i0", "g2 A=g0.01 B=i0", "g3 A=g0.10 B=i0", "g4 A=g0.11 B=i0",
+                       "o0=g1.10", "o1=g2.10", "o2=g3.10", "o3=g4.10", "o4=g1.11", "o5=g2.11", "o6=g3.11", "o7=g4.11"],
+        ["addsub"] = ["g0 A=i2 B=i0", "g1 A=i4 B=g0.01+g0.10", "g2 A=i2 B=i4", "g3 A=i1 B=i3", "g4 A=g3.01+g3.10 B=g1.11",
+                      "o0=g4.01+g4.10", "o1=g2.01+g2.10"],
+        ["eq4"] = ["g0 A=i0 B=i4", "g1 A=i1 B=i5", "g2 A=i2 B=i6", "g3 A=i3 B=i7", "g4 A=g0.00+g0.11 B=g1.00+g1.11",
+                   "g5 A=g2.00+g2.11 B=g3.00+g3.11", "g6 A=g4.11 B=g5.11", "o0=g6.11"],
+        ["add4"] = ["g0 A=i3 B=i7", "g1 A=i2 B=i6", "g2 A=g1.01+g1.10 B=g0.11", "g3 A=i1 B=i5", "g4 A=g3.01+g3.10 B=g1.11+g2.11",
+                    "g5 A=i0 B=i4", "g6 A=g5.01+g5.10 B=g3.11+g4.11",
+                    "o0=g5.11+g6.11", "o1=g6.01+g6.10", "o2=g4.01+g4.10", "o3=g2.01+g2.10", "o4=g0.01+g0.10"],
+        ["gray"] = [.. Toggle("g0", "g1", "g2", "i0"), .. FallToggle("g3", "g4", "g5", "g0.01"), "g6 A=g3.11 B=g0.01", "o0=g3.11", "o1=g6.01+g6.10"],
+        ["mux8"] = ["g0 A=i1 B=i2", "g1 A=g0.00 B=i0", "g2 A=g0.01 B=i0", "g3 A=g0.10 B=i0", "g4 A=g0.11 B=i0",
+                    "g5 A=g1.10 B=i3", "g6 A=g2.10 B=i4", "g7 A=g3.10 B=i5", "g8 A=g4.10 B=i6",
+                    "g9 A=g1.11 B=i7", "g10 A=g2.11 B=i8", "g11 A=g3.11 B=i9", "g12 A=g4.11 B=i10",
+                    "o0=g5.11+g6.11+g7.11+g8.11+g9.11+g10.11+g11.11+g12.11"],
+        ["count4b"] = [.. Toggle("g0", "g1", "g2", "i0"), .. FallToggle("g3", "g4", "g5", "g0.01"), .. FallToggle("g6", "g7", "g8", "g3.11"),
+                       .. FallToggle("g9", "g10", "g11", "g6.11"), "o0=g9.11", "o1=g6.11", "o2=g3.11", "o3=g0.01"],
+        ["acc2"] = ["g0 A=g5.11 B=i1", "g1 A=g9.11 B=i0", "g2 A=g1.01+g1.10 B=g0.11",
+                    .. Dff("g3", "g4", "g5", "g6", "g0.01+g0.10", "i2"), .. Dff("g7", "g8", "g9", "g10", "g2.01+g2.10", "i2"), "o0=g9.11", "o1=g5.11"],
     };
+
+    // Building blocks for the clocked levels. Q is the net of each block's first output named below.
+
+    /// <summary>
+    /// A D flip-flop on four gates: Q (on q.11) takes D when CLK turns on. m and mh are a latch open while CLK is off
+    /// (the master, on m.01), q and qh one open while it's on (the slave).
+    /// </summary>
+    static string[] Dff(string m, string mh, string q, string qh, string d, string clk) =>
+        [$"{m} A={clk} B={d}", $"{mh} A={clk} B={m}.01+{mh}.11", $"{q} A={clk} B={m}.01", $"{qh} A={clk} B={q}.11+{qh}.01"];
+
+    /// <summary>Q (on a.01) flips when CLK turns on: a holds Q and feeds "not Q" to a latch (b, c) open while CLK is off.</summary>
+    static string[] Toggle(string a, string b, string c, string clk) =>
+        [$"{a} A={clk} B={a}.01+{c}.11", $"{b} A={clk} B={a}.00+{b}.11", $"{c} A={clk} B={a}.00"];
+
+    /// <summary>Q (on a.11) flips when CLK turns off: <see cref="Toggle"/> with the clock's halves swapped.</summary>
+    static string[] FallToggle(string a, string b, string c, string clk) =>
+        [$"{a} A={clk} B={a}.11+{c}.01", $"{b} A={clk} B={a}.10+{b}.01", $"{c} A={clk} B={a}.10"];
 
     public static int Run()
     {
