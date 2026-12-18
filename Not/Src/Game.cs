@@ -1204,8 +1204,10 @@ public sealed class Game
             case CubeKind.Not:
             {
                 bool inOn = On(0), outOn = On(1);
+                // the arrows light with what this NOT drives, not with its output wire, which other drivers can turn on
+                bool drives = nets is not null && _comp.NotIndex.TryGetValue(p, out int gi) && gi < _sim.NotOut.Length && _sim.NotOut[gi];
                 m.Box(at, new Vector3(0.4f), A(Theme.NotBody, alpha));
-                Arrows(c.InFace, c.OutFace, A(outOn ? Theme.SignalOn : Theme.ArrowOff, alpha));
+                Arrows(c.InFace, c.OutFace, A(drives ? Theme.SignalOn : Theme.ArrowOff, alpha));
                 Stub(c.InFace, inOn);
                 Stub(c.OutFace, outOn);
                 // a ring on the input face says "this side reads"
