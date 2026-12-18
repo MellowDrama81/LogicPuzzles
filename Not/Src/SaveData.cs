@@ -8,9 +8,14 @@ public sealed class SavedCube
     public int X { get; set; }
     public int Y { get; set; }
     public int Z { get; set; }
-    public CubeKind Kind { get; set; }
+    /// <summary>The kind by name, so a save naming a kind the game no longer has still loads.</summary>
+    public string Kind { get; set; } = "";
     public int Rot { get; set; }
     public int Index { get; set; }
+    /// <summary>A wire's linked world faces.</summary>
+    public int Links { get; set; }
+    /// <summary>A destination's colour.</summary>
+    public int Tint { get; set; }
 }
 
 public sealed class LevelSave
@@ -72,8 +77,22 @@ public sealed class SaveData
     /// <summary>Stores the cubes the player placed (a level's locked terminals come from the level).</summary>
     public static void Store(LevelSave s, Board b, bool sandbox) =>
         s.Cubes = b.Cubes.Where(kv => sandbox || !kv.Value.Locked)
-            .Select(kv => new SavedCube { X = kv.Key.X, Y = kv.Key.Y, Z = kv.Key.Z, Kind = kv.Value.Kind, Rot = kv.Value.Rot, Index = kv.Value.Index })
+            .Select(kv => new SavedCube { X = kv.Key.X, Y = kv.Key.Y, Z = kv.Key.Z, Kind = kv.Value.Kind.ToString(), Rot = kv.Value.Rot, Index = kv.Value.Index, Links = kv.Value.Links, Tint = kv.Value.Tint })
             .ToList();
+
+    /// <summary>
+    /// The fixed-shape wiring cubes of older saves, by their faces unturned; each loads as a wire with the same links.
+    /// The old crossing cubes (CROSS, TWIN BEND, CROSS 3) have no wire that matches, so they're dropped.
+    /// </summary>
+    static readonly Dictionary<string, int> OldWires = new()
+    {
+        ["Straight"] = Face.Mask(Face.PZ, Face.NZ),
+        ["Bend"] = Face.Mask(Face.NZ, Face.PX),
+        ["Tee"] = Face.Mask(Face.NZ, Face.PZ, Face.PX),
+        ["Corner"] = Face.Mask(Face.NZ, Face.PX, Face.PY),
+        ["Plus"] = Face.Mask(Face.PX, Face.NX, Face.PZ, Face.NZ),
+        ["Hub"] = 63,
+    };
 
     public static void LoadInto(LevelSave s, Board b, bool sandbox)
     {
@@ -81,8 +100,15 @@ public sealed class SaveData
         {
             var p = new Int3(c.X, c.Y, c.Z);
             if (!b.InBounds(p) || b.Cubes.ContainsKey(p) || c.Rot is < 0 or >= Orient.Count) continue;
-            if (!sandbox && c.Kind is CubeKind.Source or CubeKind.Dest) continue;
-            b.Cubes[p] = new Cube(c.Kind, c.Rot, c.Index);
+            if (OldWires.TryGetValue(c.Kind, out int mask))
+            {
+                b.Cubes[p] = Cube.Wire(Orient.MapMask(c.Rot, mask));
+                continue;
+            }
+            if (!Enum.TryParse<CubeKind>(c.Kind, out var kind) || !Enum.IsDefined(kind) || int.TryParse(c.Kind, out _)) continue;
+            if (!sandbox && kind is CubeKind.Source or CubeKind.Dest) continue;
+            b.Cubes[p] = kind == CubeKind.Wire ? Cube.Wire(c.Links & 63)
+                : new Cube(kind, c.Rot, c.Index, Tint: kind == CubeKind.Dest ? (c.Tint % Kinds.DestTints + Kinds.DestTints) % Kinds.DestTints : 0);
         }
     }
 }

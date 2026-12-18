@@ -25,16 +25,25 @@ static class Theme
     public static readonly Color4 ButtonSel = Color4.Hex(0x3B5190);
 
     // the world
-    public static readonly Color4 Floor = Color4.Hex(0x151A24);
-    public static readonly Color4 GridLine = Color4.Hex(0x232B3B);
-    public static readonly Color4 BoxEdge = Color4.Hex(0x3A4459);
+    public static readonly Color4 GridLine = Color4.Hex(0x6A7896);
     public static readonly Color4 Frame = Color4.Hex(0x323B50);
     public static readonly Color4 SignalOn = Color4.Hex(0xFFC857);
-    public static readonly Color4 SignalOff = Color4.Hex(0x3C4763);
+    public static readonly Color4 SignalOff = Color4.Hex(0x8C9CC8);     // light steel: shaded, it still stands out from Bg
     public static readonly Color4 Cap = Color4.Hex(0x232A3A);
     public static readonly Color4 NotBody = Color4.Hex(0x9A3B52);
     public static readonly Color4 SourceBody = Color4.Hex(0x2C7A72);
-    public static readonly Color4 DestBody = Color4.Hex(0x4A4F94);
+    // a destination's colours: its body, and the glow when its signal is on (one per Kinds.DestTints)
+    public static readonly (string Name, Color4 Body, Color4 Lit)[] DestColors =
+    [
+        ("VIOLET", Color4.Hex(0x4A4F94), Color4.Hex(0xC4C8FF)),
+        ("RED", Color4.Hex(0x8E2F3A), Color4.Hex(0xFF9AA2)),
+        ("ORANGE", Color4.Hex(0x94532A), Color4.Hex(0xFFC08A)),
+        ("YELLOW", Color4.Hex(0x857626), Color4.Hex(0xFFF08A)),
+        ("GREEN", Color4.Hex(0x2F7A45), Color4.Hex(0x9CF5B4)),
+        ("CYAN", Color4.Hex(0x2A7484), Color4.Hex(0x9AF0FF)),
+        ("PINK", Color4.Hex(0x8A3A78), Color4.Hex(0xFFA8EC)),
+        ("WHITE", Color4.Hex(0x6A7080), Color4.Hex(0xF4F6FF)),
+    ];
     public static readonly Color4 ArrowOff = Color4.Hex(0x5A2433);
 }
 
@@ -75,8 +84,9 @@ public sealed class Game
     bool _settled;
 
     // what the next cube is
-    CubeKind _kind = CubeKind.Straight;
+    CubeKind _kind = CubeKind.Wire;
     int _rot;
+    int _tint;                                // the next destination's colour
     int _layer;
 
     // camera: orbiting a target point
@@ -90,6 +100,13 @@ public sealed class Game
     int _hoverFace = -1;
     Int3? _place;                             // where a click puts a cube
     bool _placeOk;
+
+    // a wire being drawn (or cut, with Shift): the board before it, and each cell it has reached with what the step
+    // there changed, so dragging back takes the step back
+    Dictionary<Int3, Cube>? _strokeSnap;
+    bool _cutting;
+    bool _strokeMoved;                        // it has taken a step; a stroke that never does is a click
+    readonly List<(Int3 Cell, Int3 From, Cube? Was, Cube? WasFrom)> _path = new();
 
     readonly Stack<Dictionary<Int3, Cube>> _undo = new(), _redo = new();
     readonly List<(RectF R, Action A)> _buttons = new();
@@ -142,7 +159,7 @@ public sealed class Game
         _selRow = -1;
         _inputs = new bool[Level.Inputs.Length];
         _save.Current = Level.Id;
-        if (!Level.Sandbox && _kind is CubeKind.Source or CubeKind.Dest) _kind = CubeKind.Straight;
+        if (!Level.Sandbox && _kind is CubeKind.Source or CubeKind.Dest) _kind = CubeKind.Wire;
         _layer = 0;
         _confirmClear = false;
         _dirty = true;
@@ -189,6 +206,12 @@ public sealed class Game
     {
         var snap = _board.Snapshot();
         change();
+        Commit(snap);
+    }
+
+    /// <summary>Makes the change since <paramref name="snap"/> one undo step (nothing, if the board is the same).</summary>
+    void Commit(Dictionary<Int3, Cube> snap)
+    {
         if (snap.Count == _board.Cubes.Count && snap.All(kv => _board.Get(kv.Key) == kv.Value)) return;
         _undo.Push(snap);
         _redo.Clear();
@@ -198,7 +221,7 @@ public sealed class Game
 
     void Undo()
     {
-        if (_undo.Count == 0) return;
+        if (_strokeSnap is not null || _undo.Count == 0) return;
         _redo.Push(_board.Snapshot());
         _board.Restore(_undo.Pop());
         Changed();
@@ -207,7 +230,7 @@ public sealed class Game
 
     void Redo()
     {
-        if (_redo.Count == 0) return;
+        if (_strokeSnap is not null || _redo.Count == 0) return;
         _undo.Push(_board.Snapshot());
         _board.Restore(_redo.Pop());
         Changed();
@@ -331,6 +354,33 @@ public sealed class Game
     /// <summary>Finds the cube under the mouse and the face it enters, and the cell a click would fill.</summary>
     void Pick()
     {
+        PickCell();
+        // a NOT drops into a straight wire under the mouse
+        if (_kind == CubeKind.Not && _strokeSnap is null && _hoverCube is { } h && StraightAxis(h) >= 0)
+        {
+            _place = h;
+            _placeOk = true;
+        }
+    }
+
+    /// <summary>The even face of the axis a wire at p runs straight along (it has exactly two opposite links), or -1.</summary>
+    int StraightAxis(Int3 p)
+    {
+        if (_board.Get(p) is not { Kind: CubeKind.Wire } w) return -1;
+        for (int f = 0; f < 6; f += 2) if (w.Links == (1 << f | 1 << f + 1)) return f;
+        return -1;
+    }
+
+    /// <summary>How a NOT dropped at p is turned: along the straight wire there, keeping its direction if it can.</summary>
+    int NotRotAt(Int3 p)
+    {
+        int axis = StraightAxis(p);
+        if (axis < 0 || Orient.Map(_rot, Kinds.NotOut) >> 1 == axis >> 1) return _rot;
+        return Orient.Facing(Kinds.NotOut, axis);
+    }
+
+    void PickCell()
+    {
         _hoverCube = null;
         _hoverFace = -1;
         _place = null;
@@ -349,15 +399,12 @@ public sealed class Game
             }
         }
 
-        // a cube face with no room beside it (the top of the box, a wall) gives way to the floor behind it
-        bool roomBeside = _hoverCube is { } h0 && _board.InBounds(h0.Step(_hoverFace));
-
-        // the floor of the building layer
+        // the floor of the building layer, out to a sensible distance (it would reach the horizon)
         float planeY = _layer - 0.5f;
         if (MathF.Abs(d.Y) > 1e-5f)
         {
             float t = (planeY - o.Y) / d.Y;
-            if (t > 0 && (t < best || !roomBeside))
+            if (t > 0 && t < MaxReach && t < best)
             {
                 var hit = o + d * t;
                 var cell = new Int3((int)MathF.Round(hit.X), _layer, (int)MathF.Round(hit.Z));
@@ -423,13 +470,135 @@ public sealed class Game
             var used = _board.Cubes.Values.Where(c => c.Kind == _kind).Select(c => c.Index).ToHashSet();
             while (used.Contains(index)) index++;
         }
-        Edit(() => _board.Cubes[p] = new Cube(_kind, _rot, index));
+        int rot = _kind == CubeKind.Not ? NotRotAt(p) : _rot;
+        int tint = _kind == CubeKind.Dest ? _tint : 0;
+        Edit(() => _board.Cubes[p] = new Cube(_kind, rot, index, Tint: tint));
+    }
+
+    // ------------------------------------------------------------------ drawing wires
+
+    /// <summary>
+    /// Where a drag would start: the cube under the mouse if it's on the floor being built on or above it, otherwise
+    /// the cell of that floor under the mouse. Cubes below the floor don't count, so wires can be drawn over them.
+    /// </summary>
+    Int3? StrokeStart()
+    {
+        if (_hoverCube is { } h && h.Y >= _layer) return h;
+        return LayerCell(_layer);
+    }
+
+    /// <summary>How far along the mouse ray a floor counts as under the mouse.</summary>
+    float MaxReach => _dist * 3 + 20;
+
+    /// <summary>The cell of floor y under the mouse, or null if that floor is behind the camera or near the horizon.</summary>
+    Int3? LayerCell(int y)
+    {
+        var (o, d) = MouseRay();
+        if (MathF.Abs(d.Y) < 1e-5f) return null;
+        float t = (y - 0.5f - o.Y) / d.Y;
+        if (t <= 0 || t > MaxReach) return null;
+        var hit = o + d * t;
+        var cell = new Int3((int)MathF.Round(hit.X), y, (int)MathF.Round(hit.Z));
+        return _board.InBounds(cell) ? cell : null;
+    }
+
+    void StartStroke()
+    {
+        if (StrokeStart() is not { } start) return;
+        _strokeSnap = _board.Snapshot();
+        _cutting = Shift;
+        _strokeMoved = false;
+        _path.Clear();
+        _path.Add((start, start, null, null));
+        _layer = start.Y;
+    }
+
+    /// <summary>Carries the stroke toward the cell under the mouse on its floor, one step at a time.</summary>
+    void StrokeToMouse()
+    {
+        var cur = _path[^1].Cell;
+        Int3 target;
+        if (_hoverCube is { } h && h.Y == cur.Y) target = h;
+        else if (LayerCell(cur.Y) is { } c) target = c;
+        else return;
+        for (int guard = 0; guard < 64 && target != cur; guard++)
+        {
+            var diff = target - cur;
+            int fx = diff.X > 0 ? Face.PX : Face.NX, fz = diff.Z > 0 ? Face.PZ : Face.NZ;
+            bool xFirst = Math.Abs(diff.X) >= Math.Abs(diff.Z);
+            int first = xFirst ? fx : fz, second = xFirst ? fz : fx;
+            bool moved = StrokeStep(first) || ((xFirst ? diff.Z : diff.X) != 0 && StrokeStep(second));
+            if (!moved) break;
+            cur = _path[^1].Cell;
+        }
+    }
+
+    /// <summary>One step of the stroke through a face of its current cell: links (or cuts), or goes back a step.</summary>
+    bool StrokeStep(int face)
+    {
+        var from = _path[^1].Cell;
+        var to = from.Step(face);
+        if (!_cutting && _path.Count >= 2 && _path[^2].Cell == to)
+        {
+            var last = _path[^1];
+            Put(last.From, last.WasFrom);
+            Put(last.Cell, last.Was);
+            _path.RemoveAt(_path.Count - 1);
+            Changed();
+            return true;
+        }
+        if (!_board.InBounds(to)) return false;
+        Cube? was = _board.Get(to), wasFrom = _board.Get(from);
+        if (_cutting) _board.Unlink(from, face);
+        else if (!_board.Link(from, face)) return false;
+        _path.Add((to, from, was, wasFrom));
+        _strokeMoved = true;
+        Changed();
+        return true;
+    }
+
+    void Put(Int3 p, Cube? c)
+    {
+        if (c is { } v) _board.Cubes[p] = v;
+        else _board.Cubes.Remove(p);
+    }
+
+    void EndStroke()
+    {
+        if (_strokeSnap is not { } snap) return;
+        _strokeSnap = null;
+        // a drawn wire's ends join any pin facing them, so a drag may start or end beside a NOT, source or destination
+        if (!_cutting && _path.Count > 1)
+        {
+            _board.JoinPins(_path[0].Cell);
+            _board.JoinPins(_path[^1].Cell);
+        }
+        // a click (no drag) joins the cell to the wires directly above and below it; Shift-click cuts those links
+        if (!_strokeMoved)
+        {
+            var p = _path[0].Cell;
+            if (!_cutting) _board.JoinVertical(p);
+            else { _board.Unlink(p, Face.PY); _board.Unlink(p, Face.NY); }
+        }
+        _path.Clear();
+        _board.Prune();
+        Changed();
+        Commit(snap);
+    }
+
+    void CancelStroke()
+    {
+        if (_strokeSnap is not { } snap) return;
+        _board.Restore(snap);
+        _strokeSnap = null;
+        _path.Clear();
+        Changed();
     }
 
     void RemoveAt(Int3 p)
     {
         if (!Editable(p)) { if (_board.Get(p) is { Locked: true }) Toast("Sources and destinations are part of the puzzle.", Theme.Dim2); return; }
-        Edit(() => _board.Cubes.Remove(p));
+        Edit(() => _board.Remove(p));
     }
 
     /// <summary>Turns the cube under the mouse, or the next cube to place. Axis 1 is up; 0 and 2 come from the camera.</summary>
@@ -448,6 +617,7 @@ public sealed class Game
         if (_hoverCube is { } p && Editable(p))
         {
             var c = _board.Cubes[p];
+            if (c.Kind == CubeKind.Wire) return;     // a wire's shape is its links: draw them instead
             int next = c.Rot;
             // skip turns that look the same (a straight turned about its own axis)
             var sig = Kinds.Signature(c.Kind, c.Rot);
@@ -467,6 +637,18 @@ public sealed class Game
                 if (Kinds.Signature(_kind, _rot) != sig) break;
             }
         }
+    }
+
+    /// <summary>Changes the colour of the destination under the mouse, or of the next one. Puzzle outputs keep theirs.</summary>
+    void CycleTint(bool back)
+    {
+        int step = back ? Kinds.DestTints - 1 : 1;
+        if (_hoverCube is { } h && _board.Get(h) is { Kind: CubeKind.Dest } d)
+        {
+            if (!Editable(h)) { Toast("Puzzle outputs keep their colour.", Theme.Dim2); return; }
+            Edit(() => _board.Cubes[h] = d with { Tint = (d.Tint + step) % Kinds.DestTints });
+        }
+        else if (_kind == CubeKind.Dest) _tint = (_tint + step) % Kinds.DestTints;
     }
 
     void ToggleSource(Int3 p)
@@ -503,7 +685,8 @@ public sealed class Game
             if (!OverWorld) return;
             Pick();
             if (Ctrl && _hoverCube is { } h && _board.Get(h) is { Kind: CubeKind.Source }) { ToggleSource(h); return; }
-            Place();
+            if (_kind == CubeKind.Wire) StartStroke();
+            else Place();
         }
         else if (button == MouseButton.Right)
         {
@@ -539,7 +722,8 @@ public sealed class Game
     void OnMouseUp(IMouse mouse, MouseButton button)
     {
         _mouse = mouse.Position;
-        if (button == MouseButton.Right)
+        if (button == MouseButton.Left) EndStroke();
+        else if (button == MouseButton.Right)
         {
             if (_rightDown && !_orbiting && OverWorld)
             {
@@ -551,10 +735,28 @@ public sealed class Game
         else if (button == MouseButton.Middle) _panning = false;
     }
 
+    float _wheel;                             // wheel movement not yet turned into whole floors (touchpads send fractions)
+
+    /// <summary>The wheel changes the floor being built on (taking a wire being drawn with it); with Ctrl it zooms.</summary>
     void OnScroll(float dy)
     {
         if (_showLevels) return;
-        _dist = Math.Clamp(_dist * MathF.Pow(0.88f, dy), 2.5f, 80f);
+        if (Ctrl) { Zoom(dy); return; }
+        _wheel += dy;
+        while (_wheel >= 1) { _wheel -= 1; ChangeFloor(1); }
+        while (_wheel <= -1) { _wheel += 1; ChangeFloor(-1); }
+    }
+
+    void Zoom(float steps) => _dist = Math.Clamp(_dist * MathF.Pow(0.88f, steps), 2.5f, 80f);
+
+    /// <summary>Moves the floor being built on up (+1) or down (-1); while drawing, the wire steps with it.</summary>
+    void ChangeFloor(int dir)
+    {
+        if (_strokeSnap is not null)
+        {
+            if (StrokeStep(dir > 0 ? Face.PY : Face.NY)) _layer = _path[^1].Cell.Y;
+        }
+        else _layer = Math.Clamp(_layer + dir, 0, Board.Height - 1);
     }
 
     void OnKeyDown(IKeyboard kb, Key key, int scancode)
@@ -572,22 +774,25 @@ public sealed class Game
         }
         switch (key)
         {
-            case >= Key.Number1 and <= Key.Number9: SelectKind(Kinds.Palette[key - Key.Number1]); break;
-            case Key.Number0: SelectKind(CubeKind.Hub); break;
+            case >= Key.Number1 and <= Key.Number9 when key - Key.Number1 < Kinds.Palette.Length: SelectKind(Kinds.Palette[key - Key.Number1]); break;
             case Key.I: SelectKind(CubeKind.Source); break;
             case Key.O: SelectKind(CubeKind.Dest); break;
             case Key.R: Turn(0, Shift); break;
             case Key.T: Turn(1, Shift); break;
             case Key.G: Turn(2, Shift); break;
-            case Key.Q: _layer = Math.Max(0, _layer - 1); break;
-            case Key.E: _layer = Math.Min(Level.H - 1, _layer + 1); break;
+            case Key.Q: ChangeFloor(-1); break;
+            case Key.E: ChangeFloor(1); break;
+            case Key.Equal or Key.KeypadAdd: Zoom(1); break;
+            case Key.Minus or Key.KeypadSubtract: Zoom(-1); break;
             case Key.P:
-                if (_hoverCube is { } hp && _board.Get(hp) is { } pc && (Kinds.IsWire(pc.Kind) || pc.Kind == CubeKind.Not || Level.Sandbox))
+                if (_hoverCube is { } hp && _board.Get(hp) is { } pc && (pc.Kind is CubeKind.Wire or CubeKind.Not || Level.Sandbox))
                 {
                     _kind = pc.Kind;
                     _rot = pc.Rot;
+                    if (pc.Kind == CubeKind.Dest) _tint = pc.Tint;
                 }
                 break;
+            case Key.C: CycleTint(Shift); break;
             case Key.Delete or Key.X:
                 if (_hoverCube is { } hd) RemoveAt(hd);
                 break;
@@ -606,6 +811,7 @@ public sealed class Game
             case Key.Down: LoadRow(Math.Min(Level.Tests.Count - 1, _selRow + 1)); break;
             case Key.Left: _yaw += 0.12f; break;
             case Key.Right: _yaw -= 0.12f; break;
+            case Key.Escape when _strokeSnap is not null: CancelStroke(); break;
             case Key.Escape: _confirmClear = false; _selRow = -1; break;
         }
     }
@@ -647,6 +853,7 @@ public sealed class Game
         DrawSidePanel();
         DrawStatusBar();
         Pick();
+        if (_strokeSnap is not null) StrokeToMouse();
 
         DrawWorld();
         DrawLabels();
@@ -662,54 +869,65 @@ public sealed class Game
 
     void DrawWorld()
     {
-        float x0 = -0.5f, x1 = Level.W - 0.5f, z0 = -0.5f, z1 = Level.D - 0.5f, y0 = -0.5f, y1 = Level.H - 0.5f;
-        // floor and grid
-        _opaque.Box(new Vector3((x0 + x1) / 2, y0 - 0.04f, (z0 + z1) / 2), new Vector3((x1 - x0) / 2 + 0.1f, 0.04f, (z1 - z0) / 2 + 0.1f), Theme.Floor);
-        for (int i = 0; i <= Level.W; i++)
-            _opaque.Beam(new Vector3(x0 + i, y0 + 0.002f, z0), new Vector3(x0 + i, y0 + 0.002f, z1), 0.025f, Theme.GridLine, lit: false);
-        for (int i = 0; i <= Level.D; i++)
-            _opaque.Beam(new Vector3(x0, y0 + 0.002f, z0 + i), new Vector3(x1, y0 + 0.002f, z0 + i), 0.025f, Theme.GridLine, lit: false);
-
-        // the edges of the box you may build in
-        var e = Theme.BoxEdge;
-        foreach (float y in new[] { y0, y1 })
-        {
-            _opaque.Beam(new(x0, y, z0), new(x1, y, z0), 0.03f, e, false);
-            _opaque.Beam(new(x0, y, z1), new(x1, y, z1), 0.03f, e, false);
-            _opaque.Beam(new(x0, y, z0), new(x0, y, z1), 0.03f, e, false);
-            _opaque.Beam(new(x1, y, z0), new(x1, y, z1), 0.03f, e, false);
-        }
-        foreach (var (x, z) in new[] { (x0, z0), (x1, z0), (x0, z1), (x1, z1) })
-            _opaque.Beam(new(x, y0, z), new(x, y1, z), 0.03f, e, false);
-
-        // the layer being built on, when it isn't the floor
-        if (_layer > 0)
-        {
-            float y = _layer - 0.5f;
-            _glass.Box(new Vector3((x0 + x1) / 2, y, (z0 + z1) / 2), new Vector3((x1 - x0) / 2, 0.005f, (z1 - z0) / 2), Theme.Accent.WithAlpha(0.10f), lit: false);
-            for (int i = 0; i <= Level.W; i++) _glass.Beam(new(x0 + i, y, z0), new(x0 + i, y, z1), 0.02f, Theme.Accent.WithAlpha(0.35f), false);
-            for (int i = 0; i <= Level.D; i++) _glass.Beam(new(x0, y, z0 + i), new(x1, y, z0 + i), 0.02f, Theme.Accent.WithAlpha(0.35f), false);
-        }
+        // the space has no edges: a grid on the ground, and one on the floor being built on, fade out around the camera
+        Grid(-0.5f, Theme.GridLine, _layer == 0 ? 0.55f : 0.3f);
+        if (_layer != 0) Grid(_layer - 0.5f, Theme.Accent, 0.4f);
 
         foreach (var (p, c) in _board.Cubes)
             DrawCube(_opaque, p, c, 1f, _comp.Nets.TryGetValue(p, out var n) ? n : null);
 
         // the face under the mouse, and the cube a click would add
-        if (_hoverCube is { } hc && _hoverFace >= 0)
+        if (_hoverCube is { } hc && _hoverFace >= 0 && !(_kind == CubeKind.Wire && hc.Y < _layer))
         {
             var nrm = Face.Normal(_hoverFace);
             _glass.Plate(hc.ToVector3() + nrm * 0.505f, nrm, 0.42f, 0.01f, Color4.Hex(0xFFFFFF, 0.16f), lit: false);
         }
-        if (_place is { } pl)
+        if (_kind == CubeKind.Wire)
         {
-            if (_placeOk) DrawCube(_glass, pl, new Cube(_kind, _rot), 0.5f, null);
+            // where a stroke would start, or the cell it has reached
+            Int3? at = _strokeSnap is not null ? _path[^1].Cell : StrokeStart() is { } st && _board.Get(st) is null ? st : null;
+            bool cut = _strokeSnap is not null ? _cutting : Shift;
+            if (at is { } a) _glass.Box(a.ToVector3(), new Vector3(0.2f), (cut ? Theme.Fail : Theme.Accent).WithAlpha(0.45f), lit: false);
+            // the links up and down that a click here would make (or, with Shift, cut)
+            if (_strokeSnap is null && StrokeStart() is { } cs)
+            {
+                int have = _board.Get(cs) is { Kind: CubeKind.Wire } cw ? cw.Links : 0;
+                int show = cut ? have & (1 << Face.PY | 1 << Face.NY) : _board.VerticalJoins(cs) & ~have;
+                foreach (int f in new[] { Face.PY, Face.NY })
+                    if ((show >> f & 1) != 0)
+                        _glass.Beam(cs.ToVector3(), cs.ToVector3() + Face.Normal(f), 0.12f, (cut ? Theme.Fail : Theme.Accent).WithAlpha(0.55f), lit: false);
+            }
+        }
+        else if (_place is { } pl)
+        {
+            if (_placeOk) DrawCube(_glass, pl, new Cube(_kind, _kind == CubeKind.Not ? NotRotAt(pl) : _rot, Tint: _kind == CubeKind.Dest ? _tint : 0), 0.5f, null);
             else _glass.Box(pl.ToVector3(), new Vector3(0.48f), Theme.Fail.WithAlpha(0.25f), lit: false);
         }
     }
 
+    /// <summary>Grid lines on the plane at height y, centred under the camera's target and fading with distance from it.</summary>
+    void Grid(float y, Color4 col, float alpha)
+    {
+        int r = Math.Clamp((int)MathF.Ceiling(_dist * 1.3f), 10, 70);
+        int cx = (int)MathF.Round(_target.X), cz = (int)MathF.Round(_target.Z);
+        int seg = Math.Max(2, r / 10);                           // lines are drawn in short pieces so each can fade
+        for (int i = -r; i <= r; i++)
+            for (int j = -r; j < r; j += seg)
+            {
+                float mid = j + seg / 2f;
+                float fade = 1 - MathF.Sqrt(i * i + mid * mid) / r;
+                if (fade <= 0) continue;
+                var c = col.WithAlpha(alpha * fade * fade);
+                float a = cx + i - 0.5f, b0 = cz + j - 0.5f, b1 = b0 + seg;
+                _glass.Beam(new(a, y, b0), new(a, y, b1), 0.025f, c, lit: false);
+                float a2 = cz + i - 0.5f, c0 = cx + j - 0.5f, c1 = c0 + seg;
+                _glass.Beam(new(c0, y, a2), new(c1, y, a2), 0.025f, c, lit: false);
+            }
+    }
+
     static Color4 A(Color4 c, float alpha) => c.WithAlpha(c.A * alpha);
 
-    /// <summary>Draws a cube at p. nets gives each channel's (or pin's) net for lighting; null draws it unpowered.</summary>
+    /// <summary>Draws a cube at p. nets gives the wire's (or each pin's) net for lighting; null draws it unpowered.</summary>
     void DrawCube(Mesh m, Int3 p, Cube c, float alpha, int[]? nets)
     {
         var at = p.ToVector3();
@@ -762,7 +980,10 @@ public sealed class Game
             case CubeKind.Dest:
             {
                 bool on = On(0);
-                m.Box(at, new Vector3(0.4f), A(Theme.DestBody, alpha));
+                // lit up when its signal is on: the body glows (unshaded) inside a soft halo
+                var tint = Theme.DestColors[c.Tint % Theme.DestColors.Length];
+                m.Box(at, new Vector3(0.4f), A(on ? tint.Lit : tint.Body, alpha), lit: !on);
+                if (on && alpha >= 1) _glass.Box(at, new Vector3(0.47f), Theme.SignalOn.WithAlpha(0.22f), lit: false);
                 Stub(c.InFace, on);
                 // a lamp on the far side shows what arrives
                 var n = Face.Normal(Face.Opposite(c.InFace));
@@ -778,28 +999,19 @@ public sealed class Game
             default:
             {
                 Frame(m, at, 0.46f, 0.045f, A(Theme.Frame, alpha), lit: true);
-                var chans = c.WorldChannels().ToArray();
-                var spread = Vector3.Normalize(Vector3.One);
-                int straightCount = chans.Count(ch => Average(ch).LengthSquared() < 1e-4f);
-                int k = 0;
-                for (int i = 0; i < chans.Length; i++)
+                int mask = c.Links;
+                bool on = On(0);
+                var col = A(on ? Theme.SignalOn : Theme.SignalOff, alpha);
+                var mid = at + Average(mask) * 0.3f;
+                m.Box(mid, new Vector3(0.12f), col, lit: !on);
+                for (int f = 0; f < 6; f++)
                 {
-                    bool on = On(i);
-                    var col = A(on ? Theme.SignalOn : Theme.SignalOff, alpha);
-                    var avg = Average(chans[i]);
-                    var mid = at + avg * 0.3f;
-                    if (avg.LengthSquared() < 1e-4f && straightCount > 1)
-                        mid = at + spread * ((k++ - (straightCount - 1) / 2f) * 0.26f);
-                    m.Box(mid, new Vector3(0.1f), col, lit: !on);
-                    for (int f = 0; f < 6; f++)
-                    {
-                        if ((chans[i] >> f & 1) == 0) continue;
-                        var n = Face.Normal(f);
-                        bool joined = alpha >= 1 && _board.Joins(p, f);
-                        var end = at + n * (joined ? 0.5f : 0.46f);
-                        m.Beam(mid, end, 0.15f, col, lit: !on);
-                        if (!joined) m.Plate(at + n * 0.46f, n, 0.09f, 0.02f, A(Theme.Cap, alpha));
-                    }
+                    if ((mask >> f & 1) == 0) continue;
+                    var n = Face.Normal(f);
+                    bool joined = alpha >= 1 && _board.Joins(p, f);
+                    var end = at + n * (joined ? 0.5f : 0.46f);
+                    m.Beam(mid, end, 0.2f, col, lit: !on);
+                    if (!joined) m.Plate(at + n * 0.46f, n, 0.11f, 0.02f, A(Theme.Cap, alpha));
                 }
                 break;
             }
@@ -926,7 +1138,7 @@ public sealed class Game
         for (int i = 0; i < kinds.Count; i++)
         {
             var k = kinds[i];
-            string keyName = k switch { CubeKind.Source => "I", CubeKind.Dest => "O", CubeKind.Hub => "0", _ => (i + 1).ToString() };
+            string keyName = k switch { CubeKind.Source => "I", CubeKind.Dest => "O", _ => (i + 1).ToString() };
             var r = new RectF(x + i % 2 * (bw + 8), y + i / 2 * 30, bw, 26);
             Button(r, "", () => SelectKind(k), _kind == k, scale: 2);
             _b.Text(keyName, r.X + 8, r.Y + 6, 2, Theme.Dim);
@@ -937,6 +1149,21 @@ public sealed class Game
         {
             _b.Text(line, x, y, 2, Theme.Dim2);
             y += 18;
+        }
+        if (_kind == CubeKind.Dest)
+        {
+            // the next destination's colour
+            y += 4;
+            float sw = (w - (Theme.DestColors.Length - 1) * 6) / Theme.DestColors.Length;
+            for (int i = 0; i < Theme.DestColors.Length; i++)
+            {
+                int ii = i;
+                var r = new RectF(x + i * (sw + 6), y, sw, 24);
+                _b.RoundRect(r.X, r.Y, r.W, r.H, 5, Theme.DestColors[i].Lit);
+                if (i == _tint) _b.RoundRectOutline(r.X - 3, r.Y - 3, r.W + 6, r.H + 6, 7, 2, Theme.Text);
+                _buttons.Add((r, () => _tint = ii));
+            }
+            y += 30;
         }
 
         // the tests
@@ -1006,10 +1233,11 @@ public sealed class Game
         {
             hover = $"{Kinds.Name(c.Kind)} {h}";
             if (c.Kind == CubeKind.Source) hover += "  CTRL+CLICK SWITCHES IT";
+            if (c.Kind == CubeKind.Dest) hover += Editable(h) ? $"  {Theme.DestColors[c.Tint % Theme.DestColors.Length].Name}, C CHANGES IT" : "";
         }
-        string left = $"FLOOR {_layer + 1}/{Level.H} (Q E)   {sim}   {hover}";
+        string left = $"FLOOR {_layer + 1}/{Board.Height} (WHEEL, Q E)   {sim}   {hover}";
         _b.Text(left, 12, y + 9, 2, Theme.Dim2);
-        const string help = "CLICK PLACE  RIGHT-CLICK REMOVE  RIGHT-DRAG ORBIT  R T G TURN  P PICK";
+        const string help = "DRAG WIRE  SHIFT-DRAG CUT  CLICK PLACE  RIGHT-CLICK REMOVE  RIGHT-DRAG ORBIT  R T G TURN";
         float hx = _W - Batch2D.TextWidth(help, 2) - 12;
         if (hx > 12 + Batch2D.TextWidth(left, 2) + 24) _b.Text(help, hx, y + 9, 2, Theme.Dim);
     }

@@ -95,11 +95,12 @@ static class SelfTest
 
             var b = level.NewBoard();
             bool placed = b.Cubes.Count == level.Inputs.Length + level.Outputs.Length;
-            bool facing = level.Inputs.Concat(level.Outputs).All(t => b.InBounds(t.Pos) && b.InBounds(t.Pos.Step(t.Face)));
+            bool InArea(Int3 p) => p.X >= 0 && p.Y >= 0 && p.Z >= 0 && p.X < level.W && p.Y < level.H && p.Z < level.D && b.InBounds(p);
+            bool facing = level.Inputs.Concat(level.Outputs).All(t => InArea(t.Pos) && InArea(t.Pos.Step(t.Face)));
             bool turned = level.Inputs.All(t => b.Cubes[t.Pos].OutFace == t.Face) && level.Outputs.All(t => b.Cubes[t.Pos].InFace == t.Face);
             if (!placed || !facing || !turned)
             {
-                Console.WriteLine($"{level.Id,-8} FAIL terminals: apart {placed}, facing into the box {facing}, turned {turned}");
+                Console.WriteLine($"{level.Id,-8} FAIL terminals: apart {placed}, facing into the puzzle's area {facing}, turned {turned}");
                 failed++;
             }
         }
@@ -176,20 +177,14 @@ static class SelfTest
 
         var expect = new Dictionary<CubeKind, int>
         {
-            [CubeKind.Not] = 6, [CubeKind.Straight] = 3, [CubeKind.Bend] = 12, [CubeKind.Tee] = 12, [CubeKind.Corner] = 8,
-            [CubeKind.Plus] = 3, [CubeKind.Cross] = 3, [CubeKind.TwinBend] = 6, [CubeKind.Cross3] = 1, [CubeKind.Hub] = 1,
+            [CubeKind.Not] = 6, [CubeKind.Source] = 6, [CubeKind.Dest] = 6, [CubeKind.Wire] = 1,
         };
         failed += Check("each kind has the right number of distinct turns", expect.All(kv => Kinds.DistinctOrientations(kv.Key) == kv.Value));
         return failed;
     }
 
-    /// <summary>Puts a wiring cube at p turned so its channels join exactly the given world faces.</summary>
-    static void Put(Board b, Int3 p, CubeKind k, params int[][] channels)
-    {
-        int o = Orient.Find(Kinds.Channels(k), channels.Select(fs => Face.Mask(fs)).ToList());
-        if (o < 0) throw new InvalidOperationException($"{k} can't join {string.Join(" / ", channels.Select(c => string.Join(",", c)))}");
-        b.Cubes[p] = new Cube(k, o);
-    }
+    /// <summary>Puts a wire at p linking exactly the given world faces.</summary>
+    static void Put(Board b, Int3 p, params int[] faces) => b.Cubes[p] = Cube.Wire(Face.Mask(faces));
 
     static void PutNot(Board b, Int3 p, int inFace, int outFace)
     {
@@ -210,13 +205,13 @@ static class SelfTest
             var lv = levels["wire"];
             var b = lv.NewBoard();
             failed += Check("an empty board fails", !Passes(b, lv));
-            for (int z = 1; z < 4; z++) Put(b, new(2, 0, z), CubeKind.Straight, [Face.PZ, Face.NZ]);
+            for (int z = 1; z < 4; z++) Put(b, new(2, 0, z), Face.PZ, Face.NZ);
             failed += Check("a line of straights carries a signal", Passes(b, lv));
-            Put(b, new(2, 0, 2), CubeKind.Straight, [Face.PX, Face.NX]);
+            Put(b, new(2, 0, 2), Face.PX, Face.NX);
             failed += Check("a straight turned sideways breaks the line", !Passes(b, lv));
-            Put(b, new(2, 0, 2), CubeKind.Cross, [Face.PX, Face.NX], [Face.PZ, Face.NZ]);
-            failed += Check("a crossing carries a signal straight through", Passes(b, lv));
-            Put(b, new(2, 0, 2), CubeKind.Hub, [0, 1, 2, 3, 4, 5]);
+            Put(b, new(2, 0, 2), Face.PX, Face.NX, Face.PZ, Face.NZ);
+            failed += Check("a plus carries a signal straight through", Passes(b, lv));
+            Put(b, new(2, 0, 2), 0, 1, 2, 3, 4, 5);
             failed += Check("a hub joins everything", Passes(b, lv));
         }
 
@@ -224,59 +219,125 @@ static class SelfTest
         {
             var lv = levels["not"];
             var b = lv.NewBoard();
-            Put(b, new(2, 0, 1), CubeKind.Straight, [Face.PZ, Face.NZ]);
+            Put(b, new(2, 0, 1), Face.PZ, Face.NZ);
             PutNot(b, new(2, 0, 2), Face.NZ, Face.PZ);
-            Put(b, new(2, 0, 3), CubeKind.Bend, [Face.NZ, Face.PY]);
-            Put(b, new(2, 1, 3), CubeKind.Bend, [Face.NY, Face.PZ]);
+            Put(b, new(2, 0, 3), Face.NZ, Face.PY);
+            Put(b, new(2, 1, 3), Face.NY, Face.PZ);
             failed += Check("a NOT inverts, a climb of bends reaches the upper floor", Passes(b, lv));
             PutNot(b, new(2, 0, 2), Face.PZ, Face.NZ);
             failed += Check("a NOT the wrong way round doesn't pass", !Passes(b, lv));
         }
 
-        // SWAP on one floor, with a crossing in the middle
+        // SWAP: B's path runs straight on the ground; A's climbs and bridges over it
         {
             var lv = levels["swap"];
-            var b = lv.NewBoard();
-            Put(b, new(1, 0, 1), CubeKind.Straight, [Face.PZ, Face.NZ]);
-            Put(b, new(1, 0, 2), CubeKind.Bend, [Face.NZ, Face.PX]);
-            Put(b, new(2, 0, 2), CubeKind.Cross, [Face.PX, Face.NX], [Face.PZ, Face.NZ]);
-            Put(b, new(3, 0, 2), CubeKind.Bend, [Face.NX, Face.PZ]);
-            Put(b, new(3, 0, 3), CubeKind.Straight, [Face.PZ, Face.NZ]);
-            Put(b, new(3, 0, 1), CubeKind.Bend, [Face.NZ, Face.NX]);
-            Put(b, new(2, 0, 1), CubeKind.Bend, [Face.PX, Face.PZ]);
-            Put(b, new(2, 0, 3), CubeKind.Bend, [Face.NZ, Face.NX]);
-            Put(b, new(1, 0, 3), CubeKind.Bend, [Face.PX, Face.PZ]);
-            failed += Check("a crossing keeps two signals apart", Passes(b, lv));
-            Put(b, new(2, 0, 2), CubeKind.Plus, [Face.PX, Face.NX, Face.PZ, Face.NZ]);
-            failed += Check("a plus joins them", !Passes(b, lv));
+            var b = lv.NewBoard();       // A (1,0,0), B (3,0,0) facing +Z; Q0 (1,0,4), Q1 (3,0,4) reading -Z
+            Put(b, new(1, 0, 1), Face.NZ, Face.PY);
+            Put(b, new(1, 1, 1), Face.NY, Face.PZ);
+            Put(b, new(1, 1, 2), Face.NZ, Face.PX);
+            Put(b, new(2, 1, 2), Face.NX, Face.PX);
+            Put(b, new(3, 1, 2), Face.NX, Face.NY);
+            Put(b, new(3, 0, 2), Face.PY, Face.PZ);
+            Put(b, new(3, 0, 3), Face.NZ, Face.PZ);
+            Put(b, new(3, 0, 1), Face.NZ, Face.NX);
+            Put(b, new(2, 0, 1), Face.PX, Face.PZ);
+            Put(b, new(2, 0, 2), Face.NZ, Face.PZ);
+            Put(b, new(2, 0, 3), Face.NZ, Face.NX);
+            Put(b, new(1, 0, 3), Face.PX, Face.PZ);
+            failed += Check("a path bridging over another keeps two signals apart", Passes(b, lv));
+            Put(b, new(2, 0, 2), Face.NZ, Face.PZ, Face.PY);
+            failed += Check("a cube joins only where both faces have connectors", Passes(b, lv));
+            Put(b, new(2, 1, 2), Face.NX, Face.PX, Face.NY);
+            failed += Check("tees reaching each other join the two paths", !Passes(b, lv));
         }
 
         // OR: two sources joined by a tee; wired-OR
         {
             var lv = levels["or"];
             var b = lv.NewBoard();       // A (1,0,0) and B (3,1,0) facing +Z; Q (2,0,4) reading -Z
-            Put(b, new(1, 0, 1), CubeKind.Straight, [Face.PZ, Face.NZ]);
-            Put(b, new(1, 0, 2), CubeKind.Bend, [Face.NZ, Face.PX]);
-            Put(b, new(2, 0, 2), CubeKind.Tee, [Face.NX, Face.PX, Face.PZ]);
-            Put(b, new(3, 1, 1), CubeKind.Bend, [Face.NZ, Face.NY]);
-            Put(b, new(3, 0, 1), CubeKind.Bend, [Face.PY, Face.PZ]);
-            Put(b, new(3, 0, 2), CubeKind.Bend, [Face.NZ, Face.NX]);
-            Put(b, new(2, 0, 3), CubeKind.Straight, [Face.PZ, Face.NZ]);
+            Put(b, new(1, 0, 1), Face.PZ, Face.NZ);
+            Put(b, new(1, 0, 2), Face.NZ, Face.PX);
+            Put(b, new(2, 0, 2), Face.NX, Face.PX, Face.PZ);
+            Put(b, new(3, 1, 1), Face.NZ, Face.NY);
+            Put(b, new(3, 0, 1), Face.PY, Face.PZ);
+            Put(b, new(3, 0, 2), Face.NZ, Face.NX);
+            Put(b, new(2, 0, 3), Face.PZ, Face.NZ);
             failed += Check("joined signals make an OR", Passes(b, lv));
         }
 
         // a NOT feeding its own input never settles
         {
-            var b = new Board(3, 1, 2);
+            var b = new Board();
             PutNot(b, new(1, 0, 0), Face.NX, Face.PX);
-            Put(b, new(2, 0, 0), CubeKind.Bend, [Face.NX, Face.PZ]);
-            Put(b, new(2, 0, 1), CubeKind.Bend, [Face.NZ, Face.NX]);
-            Put(b, new(1, 0, 1), CubeKind.Straight, [Face.PX, Face.NX]);
-            Put(b, new(0, 0, 1), CubeKind.Bend, [Face.PX, Face.NZ]);
-            Put(b, new(0, 0, 0), CubeKind.Bend, [Face.PZ, Face.PX]);
+            Put(b, new(2, 0, 0), Face.NX, Face.PZ);
+            Put(b, new(2, 0, 1), Face.NZ, Face.NX);
+            Put(b, new(1, 0, 1), Face.PX, Face.NX);
+            Put(b, new(0, 0, 1), Face.PX, Face.NZ);
+            Put(b, new(0, 0, 0), Face.PZ, Face.PX);
             var sim = new Simulator(b.Compile(0, 0).Netlist);
             failed += Check("a NOT feeding itself never settles", b.Compile(0, 0).Netlist.NetCount == 1 && !sim.Settle([], 100));
-            failed += Check("a bend can't join opposite faces", Orient.Find(Kinds.Channels(CubeKind.Bend), [Face.Mask(Face.PZ, Face.NZ)]) < 0);
+        }
+
+        // drawing: links made one step at a time, as a drag does
+        {
+            var lv = levels["not"];
+            var b = lv.NewBoard();       // A (2,0,0) facing +Z; Q (2,1,4) reading -Z
+            var at = new Int3(2, 0, 0);
+            bool ok = true;
+            foreach (int f in new[] { Face.PZ, Face.PZ, Face.PZ, Face.PY, Face.PZ })
+            {
+                ok &= b.Link(at, f);
+                at = at.Step(f);
+            }
+            failed += Check("a drawn path of links makes wires from source to destination", ok && at == new Int3(2, 1, 4)
+                && b.Get(new(2, 0, 3)) is { Kind: CubeKind.Wire } w && w.Links == Face.Mask(Face.NZ, Face.PY));
+            failed += Check("a destination can't be linked through its side", !b.Link(new(1, 1, 4), Face.PX) && b.Get(new(1, 1, 4)) is null);
+            b.Cubes[new(2, 0, 2)] = new Cube(CubeKind.Not, Orient.Facing(Kinds.NotOut, Face.PZ));
+            failed += Check("a NOT dropped into a drawn wire inverts it", Passes(b, lv));
+            b.Unlink(new(2, 0, 3), Face.PY);
+            failed += Check("cutting a link breaks the path on both sides", !Passes(b, lv)
+                && b.Get(new(2, 0, 3)) is { Links: var l3 } && l3 == 1 << Face.NZ && b.Get(new(2, 1, 3)) is { Links: var l4 } && l4 == 1 << Face.PZ);
+            b.Unlink(new(2, 1, 3), Face.PZ);
+            b.Prune();
+            failed += Check("a wire left with no links goes", b.Get(new(2, 1, 3)) is null && b.Get(new(2, 0, 3)) is not null);
+            b.Remove(new(2, 0, 3));
+            failed += Check("removing a cube drops its neighbours' links to it", b.Get(new(2, 0, 3)) is null && b.Get(new(2, 0, 2))?.Kind == CubeKind.Not);
+        }
+
+        // a wire drawn from beside a pin, not from the pin's cube, joins the pin at its ends
+        {
+            var lv = levels["wire"];
+            var b = lv.NewBoard();       // A (2,0,0) facing +Z; Q (2,0,4) reading -Z
+            b.Link(new(2, 0, 1), Face.PZ);
+            b.Link(new(2, 0, 2), Face.PZ);
+            failed += Check("a wire beside a pin doesn't join it by itself", !Passes(b, lv));
+            b.JoinPins(new(2, 0, 1));
+            b.JoinPins(new(2, 0, 3));
+            failed += Check("joining pins at a wire's ends links it to the pins facing them", Passes(b, lv));
+            b.Cubes[new(1, 0, 1)] = Cube.Wire(0);
+            b.Cubes[new(1, 0, 0)] = new Cube(CubeKind.Not, Orient.Facing(Kinds.NotOut, Face.PX));
+            b.JoinPins(new(1, 0, 1));
+            failed += Check("a pin facing elsewhere isn't joined", b.Get(new(1, 0, 1))?.Links == 0);
+            failed += Check("ten floors high and endless across", b.Link(new(-50, Board.Height - 2, 300), Face.PY)
+                && !b.Link(new(-50, Board.Height - 1, 300), Face.PY) && !b.Link(new(-50, 0, 300), Face.NY));
+        }
+
+        // a click joins a cell to the wires directly above and below it
+        {
+            var lv = levels["climb"];
+            var b = lv.NewBoard();       // A (2,0,0) facing +Z; Q (2,3,4) reading -Z
+            b.Link(new(2, 0, 0), Face.PZ);                    // A to (2,0,1), then on to (2,0,2) on the ground
+            b.Link(new(2, 0, 1), Face.PZ);
+            b.Link(new(2, 3, 2), Face.PZ);                    // (2,3,2) to (2,3,3), then into Q
+            b.Link(new(2, 3, 3), Face.PZ);
+            b.Cubes[new(2, 2, 2)] = Cube.Wire(0);
+            failed += Check("wires stacked on floors don't join by themselves", !Passes(b, lv));
+            bool ok = b.JoinVertical(new(2, 1, 2)) && b.JoinVertical(new(2, 2, 2));   // (2,1,2) is empty: a click makes a riser
+            failed += Check("clicking joins up and down into the wires above and below", ok && Passes(b, lv)
+                && b.Get(new(2, 1, 2))?.Links == Face.Mask(Face.PY, Face.NY));
+            failed += Check("a cell with nothing above or below joins nothing", !b.JoinVertical(new(0, 0, 0)) && b.Get(new(0, 0, 0)) is null);
+            b.Cubes[new(1, 1, 0)] = new Cube(CubeKind.Not, Orient.Facing(Kinds.NotOut, Face.PX));
+            failed += Check("a NOT's side isn't joined from above", b.VerticalJoins(new(1, 2, 0)) == 0);
         }
         return failed;
     }
@@ -286,7 +347,7 @@ static class SelfTest
         int failed = 0;
         var lv = Levels.All()[0];
         var b = lv.NewBoard();
-        Put(b, new(2, 0, 2), CubeKind.Cross3, [Face.PX, Face.NX], [Face.PY, Face.NY], [Face.PZ, Face.NZ]);
+        Put(b, new(2, 0, 2), Face.PX, Face.PY, Face.NZ);
         PutNot(b, new(1, 0, 1), Face.PX, Face.NX);
         var save = new SaveData();
         SaveData.Store(save.For(lv.Id), b, sandbox: false);
@@ -294,8 +355,33 @@ static class SelfTest
         var back = SaveData.FromJson(save.ToJson());
         var b2 = lv.NewBoard();
         SaveData.LoadInto(back.For(lv.Id), b2, sandbox: false);
+        // a sandbox destination keeps its colour through a save; a puzzle's outputs take theirs from the level
+        {
+            var sb = Levels.Sandbox();
+            var bs = sb.NewBoard();
+            bs.Cubes[new(4, 0, 4)] = new Cube(CubeKind.Dest, 0, 0, Tint: 5);
+            var ss = new SaveData();
+            SaveData.Store(ss.For(sb.Id), bs, sandbox: true);
+            var bs2 = sb.NewBoard();
+            SaveData.LoadInto(SaveData.FromJson(ss.ToJson()).For(sb.Id), bs2, sandbox: true);
+            var lvl = Levels.All().First(l => l.Outputs.Length > 0);
+            failed += Check("a destination's colour survives saving; puzzle outputs get the level's", bs2.Get(new(4, 0, 4))?.Tint == 5
+                && lvl.NewBoard().Cubes.Values.Where(c => c.Kind == CubeKind.Dest).All(c => c.Locked && c.Tint == 0));
+        }
         failed += Check("a board survives saving and loading", back.For(lv.Id).Solved && b2.Cubes.Count == b.Cubes.Count
             && b.Cubes.All(kv => b2.Get(kv.Key) == kv.Value) && back.For(lv.Id).Cubes.Count == 2);
+
+        // a save from before wires were drawn: fixed-shape cubes become wires with the same links, crossings go
+        int bendTurned = Enumerable.Range(0, Orient.Count).First(o => Orient.Map(o, Face.NZ) == Face.NX && Orient.Map(o, Face.PX) == Face.PZ);
+        var old = SaveData.FromJson("""{"Levels":{"wire":{"Cubes":[{"X":2,"Y":0,"Z":2,"Kind":"Cross","Rot":0},{"X":2,"Y":0,"Z":1,"Kind":"Straight","Rot":0},{"X":3,"Y":0,"Z":1,"Kind":"Bend","Rot":"""
+            + bendTurned + """}]}}}""");
+        var b3 = lv.NewBoard();
+        int before = b3.Cubes.Count;
+        SaveData.LoadInto(old.For("wire"), b3, sandbox: false);
+        failed += Check("an old save's cubes load as wires with the same links, without the crossings", b3.Cubes.Count == before + 2
+            && b3.Get(new(2, 0, 2)) is null
+            && b3.Get(new(2, 0, 1)) is { Kind: CubeKind.Wire } s1 && s1.Links == Face.Mask(Face.PZ, Face.NZ)
+            && b3.Get(new(3, 0, 1)) is { Kind: CubeKind.Wire } s2 && s2.Links == Face.Mask(Face.NX, Face.PZ));
         return failed;
     }
 }

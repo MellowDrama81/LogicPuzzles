@@ -2,14 +2,18 @@ namespace Not;
 
 public sealed record TestRow(bool[] In, bool[] Out);
 
-/// <summary>A source or destination fixed in a level: its cell, and the face it drives (source) or reads (destination).</summary>
-public sealed record Terminal(string Name, Int3 Pos, int Face);
+/// <summary>
+/// A source or destination fixed in a level: its cell, the face it drives (source) or reads (destination), and a
+/// destination's colour, which the player can't change.
+/// </summary>
+public sealed record Terminal(string Name, Int3 Pos, int Face, int Tint = 0);
 
 public sealed class Level
 {
     public required string Id;
     public required string Name;
     public string Description = "";
+    /// <summary>The area the puzzle is laid out in, for placing the camera; cubes may go anywhere.</summary>
     public int W = 7, H = 3, D = 7;
     public Terminal[] Inputs = [];
     public Terminal[] Outputs = [];
@@ -21,11 +25,11 @@ public sealed class Level
     /// <summary>A fresh board with this level's sources and destinations locked in place.</summary>
     public Board NewBoard()
     {
-        var b = new Board(W, H, D);
+        var b = new Board();
         for (int i = 0; i < Inputs.Length; i++)
             b.Cubes[Inputs[i].Pos] = new Cube(CubeKind.Source, Orient.Facing(Kinds.SourceOut, Inputs[i].Face), i, Locked: true);
         for (int i = 0; i < Outputs.Length; i++)
-            b.Cubes[Outputs[i].Pos] = new Cube(CubeKind.Dest, Orient.Facing(Kinds.DestIn, Outputs[i].Face), i, Locked: true);
+            b.Cubes[Outputs[i].Pos] = new Cube(CubeKind.Dest, Orient.Facing(Kinds.DestIn, Outputs[i].Face), i, Locked: true, Tint: Outputs[i].Tint);
         return b;
     }
 }
@@ -45,7 +49,7 @@ public static class Levels
 
     static TestRow Row(string ins, string outs) => new(ins.Select(c => c == '1').ToArray(), outs.Select(c => c == '1').ToArray());
 
-    // Terminals on the walls of the box, each facing into it.
+    // Terminals on the edges of the puzzle's area, each facing into it.
     static Terminal Front(string n, int x, int y) => new(n, new(x, y, 0), Face.PZ);                  // sources usually: z = 0, facing +Z
     static Terminal Back(string n, int x, int y, int d) => new(n, new(x, y, d - 1), Face.NZ);       // destinations usually: z = D-1, facing -Z
     static Terminal Left(string n, int y, int z) => new(n, new(0, y, z), Face.PX);
@@ -65,35 +69,35 @@ public static class Levels
         {
             Id = "wire", Name = "WIRE", Par = 0, W = 5, H = 1, D = 5,
             Inputs = [Front("A", 2, 0)], Outputs = [Back("Q", 2, 0, 5)],
-            Description = "Q is on when A is on.\n\nPlace STRAIGHT cubes (2) in a line from A to Q. Click a face to put a cube against it; R turns the next cube.",
+            Description = "Q is on when A is on.\n\nDrag from A to Q to draw a WIRE (1). Each cube you pass through links to the one before it. Drag back to undo a step.",
             Tests = Table(1, x => [x[0]]),
         },
         new()
         {
             Id = "turn", Name = "TURN", Par = 0, W = 5, H = 1, D = 5,
             Inputs = [Front("A", 1, 0)], Outputs = [Right("Q", 0, 3, 5)],
-            Description = "Q is on when A is on.\n\nA BEND (3) joins two neighbouring faces. Turn it with R until it points the right way.",
+            Description = "Q is on when A is on.\n\nWires turn wherever you turn: drag along the path and the cubes bend to follow it.",
             Tests = Table(1, x => [x[0]]),
         },
         new()
         {
             Id = "climb", Name = "CLIMB", Par = 0, W = 5, H = 4, D = 5,
             Inputs = [Front("A", 2, 0)], Outputs = [Back("Q", 2, 3, 5)],
-            Description = "Q is on when A is on.\n\nQ is three floors up. T tips the next cube over; Q and E move the floor you build on.",
+            Description = "Q is on when A is on.\n\nQ is three floors up. While dragging, scroll the wheel up to take the wire up a floor, or down to take it down (E and Q do the same).",
             Tests = Table(1, x => [x[0]]),
         },
         new()
         {
             Id = "split", Name = "SPLIT", Par = 0, W = 7, H = 3, D = 5,
             Inputs = [Front("A", 3, 1)], Outputs = [Left("Q0", 0, 2), Back("Q1", 3, 2, 5), Right("Q2", 0, 2, 7)],
-            Description = "Every Q is on when A is on.\n\nA signal can go to as many places as you like: a TEE (4), CORNER (5) or PLUS (6) splits it.",
+            Description = "Every Q is on when A is on.\n\nA signal can go to as many places as you like: start a new drag from a wire cube to branch off it.",
             Tests = Table(1, x => [x[0], x[0], x[0]]),
         },
         new()
         {
             Id = "not", Name = "NOT", Par = 1, W = 5, H = 2, D = 5,
             Inputs = [Front("A", 2, 0)], Outputs = [Back("Q", 2, 1, 5)],
-            Description = "Q is on when A is off.\n\nA NOT cube (1) reads its back face and drives its front face with the opposite. The arrow on it points from input to output.",
+            Description = "Q is on when A is off.\n\nA NOT cube (2) reads its back face and drives its front face with the opposite. The arrow on it points from input to output. Draw a straight wire, then click it with NOT to drop one in.",
             Tests = Table(1, x => [!x[0]]),
         },
         new()
@@ -105,9 +109,9 @@ public static class Levels
         },
         new()
         {
-            Id = "swap", Name = "SWAP", Par = 0, W = 5, H = 1, D = 5,
+            Id = "swap", Name = "SWAP", Par = 0, W = 5, H = 2, D = 5,
             Inputs = [Front("A", 1, 0), Front("B", 3, 0)], Outputs = [Back("Q0", 1, 0, 5), Back("Q1", 3, 0, 5)],
-            Description = "Q0 = B and Q1 = A.\n\nOnly one floor, so the paths must cross. A CROSS (7) lets two signals pass through each other without joining.",
+            Description = "Q0 = B and Q1 = A.\n\nThe paths must cross, but a cube joins all its links. Take one path up a floor (scroll while dragging) and pass it over the other.",
             Tests = Table(2, x => [x[1], x[0]]),
         },
         new()

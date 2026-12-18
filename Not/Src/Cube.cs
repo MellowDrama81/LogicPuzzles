@@ -128,88 +128,42 @@ public static class Orient
         for (int o = 0; o < Count; o++) if (Map(o, local) == world) return o;
         return 0;
     }
-
-    /// <summary>The first orientation whose mapped masks are exactly the given world masks, one per channel, or -1.</summary>
-    public static int Find(IReadOnlyList<int> localChannels, IReadOnlyList<int> worldChannels)
-    {
-        for (int o = 0; o < Count; o++)
-        {
-            var mapped = localChannels.Select(m => MapMask(o, m)).OrderBy(x => x);
-            if (mapped.SequenceEqual(worldChannels.OrderBy(x => x))) return o;
-        }
-        return -1;
-    }
 }
 
 public enum CubeKind
 {
-    Not, Straight, Bend, Tee, Corner, Plus, Cross, TwinBend, Cross3, Hub, Source, Dest,
+    Not, Wire, Source, Dest,
 }
 
 /// <summary>
 /// What each kind of cube connects. Unturned, signals run toward +Z: a NOT reads its -Z face and drives its +Z face,
-/// a source drives +Z and a destination reads -Z. A wiring cube's channels each join a set of faces; separate channels
-/// in one cube pass each other without touching.
+/// a source drives +Z and a destination reads -Z. A wire cube has its own set of links (world faces), drawn by dragging,
+/// and joins every one of them to every other; paths cross by passing over or under each other, not inside a cube.
 /// </summary>
 public static class Kinds
 {
-    public static readonly CubeKind[] Palette =
-        [CubeKind.Not, CubeKind.Straight, CubeKind.Bend, CubeKind.Tee, CubeKind.Corner, CubeKind.Plus,
-         CubeKind.Cross, CubeKind.TwinBend, CubeKind.Cross3, CubeKind.Hub];
+    public static readonly CubeKind[] Palette = [CubeKind.Wire, CubeKind.Not];
 
     public const int NotIn = Face.NZ, NotOut = Face.PZ, SourceOut = Face.PZ, DestIn = Face.NZ;
+
+    /// <summary>How many colours a destination can be (0 is the default).</summary>
+    public const int DestTints = 8;
 
     public static string Name(CubeKind k) => k switch
     {
         CubeKind.Not => "NOT",
-        CubeKind.Straight => "STRAIGHT",
-        CubeKind.Bend => "BEND",
-        CubeKind.Tee => "TEE",
-        CubeKind.Corner => "CORNER",
-        CubeKind.Plus => "PLUS",
-        CubeKind.Cross => "CROSS",
-        CubeKind.TwinBend => "TWIN BEND",
-        CubeKind.Cross3 => "CROSS 3",
-        CubeKind.Hub => "HUB",
+        CubeKind.Wire => "WIRE",
         CubeKind.Source => "SOURCE",
         _ => "DEST",
     };
 
     public static string Help(CubeKind k) => k switch
     {
-        CubeKind.Not => "Input on the back face, output on the front: the output is on when the input is off.",
-        CubeKind.Straight => "Joins two opposite faces.",
-        CubeKind.Bend => "Joins two neighbouring faces.",
-        CubeKind.Tee => "Joins three faces in a plane.",
-        CubeKind.Corner => "Joins three faces that meet at a corner.",
-        CubeKind.Plus => "Joins four faces in a plane.",
-        CubeKind.Cross => "Two straight paths crossing without touching.",
-        CubeKind.TwinBend => "Two separate bends, back to back.",
-        CubeKind.Cross3 => "Three straight paths, one on each axis, all apart.",
-        CubeKind.Hub => "Joins all six faces.",
+        CubeKind.Not => "Input on the back face, output on the front: the output is on when the input is off. Click a straight wire to drop one into it.",
+        CubeKind.Wire => "Drag from cube to cube to draw a wire; every cube joins all its links. Drag back to take a step back. The wheel (or Q and E) takes it up and down floors. Click a cell to join it to the wire directly above or below. Shift-drag (or Shift-click) cuts links.",
         CubeKind.Source => "Drives its front face with a puzzle input.",
-        _ => "Reads its back face as a puzzle output.",
+        _ => "Reads its back face as a puzzle output, and lights up when it's on. C (Shift+C back), or a swatch below, changes its colour.",
     };
-
-    static readonly int[][] ChannelTable =
-    [
-        [],                                                                                 // Not: special
-        [Face.Mask(Face.PZ, Face.NZ)],                                                      // Straight
-        [Face.Mask(Face.NZ, Face.PX)],                                                      // Bend
-        [Face.Mask(Face.NZ, Face.PZ, Face.PX)],                                             // Tee
-        [Face.Mask(Face.NZ, Face.PX, Face.PY)],                                             // Corner
-        [Face.Mask(Face.PX, Face.NX, Face.PZ, Face.NZ)],                                    // Plus
-        [Face.Mask(Face.PZ, Face.NZ), Face.Mask(Face.PX, Face.NX)],                         // Cross
-        [Face.Mask(Face.NZ, Face.PX), Face.Mask(Face.PZ, Face.NX)],                         // TwinBend
-        [Face.Mask(Face.PZ, Face.NZ), Face.Mask(Face.PX, Face.NX), Face.Mask(Face.PY, Face.NY)], // Cross3
-        [63],                                                                               // Hub
-        [], [],
-    ];
-
-    /// <summary>The wiring channels of a kind, in its own frame (none for NOT, source and destination).</summary>
-    public static int[] Channels(CubeKind k) => ChannelTable[(int)k];
-
-    public static bool IsWire(CubeKind k) => k is not (CubeKind.Not or CubeKind.Source or CubeKind.Dest);
 
     /// <summary>How many distinct orientations a kind has (turns that give the same connections count once).</summary>
     public static int DistinctOrientations(CubeKind k)
@@ -225,15 +179,17 @@ public static class Kinds
         CubeKind.Not => $"N{Orient.Map(o, NotIn)}>{Orient.Map(o, NotOut)}",
         CubeKind.Source => $"S{Orient.Map(o, SourceOut)}",
         CubeKind.Dest => $"D{Orient.Map(o, DestIn)}",
-        _ => string.Join(",", Channels(k).Select(m => Orient.MapMask(o, m)).OrderBy(x => x)),
+        _ => "W",
     };
 }
 
-/// <summary>A cube on the board. Index is a source's input number or a destination's output number.</summary>
-public readonly record struct Cube(CubeKind Kind, int Rot = 0, int Index = 0, bool Locked = false)
+/// <summary>
+/// A cube on the board. Index is a source's input number or a destination's output number. Links is a wire's set of
+/// linked world faces (Rot means nothing to a wire). Tint is a destination's colour, one of <see cref="Kinds.DestTints"/>.
+/// </summary>
+public readonly record struct Cube(CubeKind Kind, int Rot = 0, int Index = 0, bool Locked = false, int Links = 0, int Tint = 0)
 {
-    /// <summary>The world-face masks of this cube's wiring channels.</summary>
-    public IEnumerable<int> WorldChannels() { int rot = Rot; return Kinds.Channels(Kind).Select(m => Orient.MapMask(rot, m)); }
+    public static Cube Wire(int links) => new(CubeKind.Wire, Links: links);
 
     public int InFace => Orient.Map(Rot, Kind == CubeKind.Dest ? Kinds.DestIn : Kinds.NotIn);
     public int OutFace => Orient.Map(Rot, Kind == CubeKind.Source ? Kinds.SourceOut : Kinds.NotOut);
@@ -244,6 +200,6 @@ public readonly record struct Cube(CubeKind Kind, int Rot = 0, int Index = 0, bo
         CubeKind.Not => 1 << InFace | 1 << OutFace,
         CubeKind.Source => 1 << OutFace,
         CubeKind.Dest => 1 << InFace,
-        _ => WorldChannels().Aggregate(0, (a, m) => a | m),
+        _ => Links,
     };
 }
