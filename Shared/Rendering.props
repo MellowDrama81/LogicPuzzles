@@ -1,7 +1,7 @@
 <Project>
 
   <!--
-    The Vulkan renderer both games use: imported by Gate\Gate.csproj and Gates\Gates.csproj.
+    The Vulkan renderer both games use: imported by Gate\Gate.csproj, Gates\Gates.csproj and Not\Not.csproj.
     It links the shared C# files into the project, compiles the GLSL shaders to SPIR-V with glslc
     (Vulkan SDK) and embeds them in the assembly, where VulkanRenderer loads them by name.
   -->

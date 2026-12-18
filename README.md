@@ -1,13 +1,14 @@
 # Logic puzzle games
 
-Two logic puzzle games in C# (.NET 8), drawn with a shared Vulkan renderer (Silk.NET).
+Three logic puzzle games in C# (.NET 8), drawn with Vulkan (Silk.NET) and sharing one renderer's code.
 
 | Folder | What's in it |
 |---|---|
 | [`Gate/`](Gate/README.md) | **GATE**: a square grid of 4-to-1 selector gates, wired cell by cell |
 | [`Gates/`](Gates/README.md) | **GATES**: a hex-grid circuit board; each gate has inputs A and B and four outputs, one for each combination of A and B |
-| `Shared/` | The Vulkan renderer, 2D batch, bitmap font and shaders both games use. `Rendering.props` links them into each project. |
+| [`Not/`](Not/README.md) | **NOT**: a 3D puzzle of cubes; the only gate is a NOT cube, wiring cubes join (or cross) faces, and every cube can be turned |
+| `Shared/` | The Vulkan renderer, 2D batch, bitmap font and shaders the games use (NOT adds its own 3D renderer with depth). `Rendering.props` links them into each project. |
 
 Requirements: the .NET 8 SDK and the Vulkan SDK (for `glslc`).
 
-`dotnet build` here builds both games (`Games.sln`). To play one, run `dotnet run` in its folder.
+`dotnet build` here builds all three games (`Games.sln`). To play one, run `dotnet run` in its folder.
