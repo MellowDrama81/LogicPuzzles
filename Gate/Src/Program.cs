@@ -76,6 +76,90 @@ static partial class SelfTest
         ["counter"] = ["0: A=i0 B=g1 W=1 Y=g0 Z=g0", "1: A=i0 W=g1 Y=g0", "2: A=g1 B=g3 W=g2 X=g2 Y=1", "3: A=g1 W=g2 Y=g3", "o0=g3", "o1=g1"],
         // ones: a 5-stage Johnson counter q0..q4 = g5..g9 (masters g0..g4, D0 = !q4) cycles through 10 states;
         // tens: a flip-flop clocked by q4 falling (9 -> 0) that holds NOT tens in g11, which lights A D E F of a 0
+        ["or"] = ["o0=i0|i1"],
+        ["nand"] = ["0: A=i0 B=i1 W=1 X=1 Y=1", "o0=g0"],
+        ["nor"] = ["0: A=i0 B=i1 W=1", "o0=g0"],
+        ["xnor"] = ["0: A=i0 B=i1 W=1 Z=1", "o0=g0"],
+        ["inhibit"] = ["0: A=i0 B=i1 Y=1", "o0=g0"],
+        ["andor"] = ["0: A=i0 B=i1 X=i2 Y=i2 Z=i2", "o0=g0"],
+        ["nand3"] = ["0: A=i2 W=1", "1: A=i0 B=i1 W=1 X=1 Y=1 Z=g0", "o0=g1"],
+        ["onehot"] = ["0: A=i2 W=1", "1: A=i0 B=i1 W=i2 X=g0 Y=g0", "o0=g1"],
+        ["sort2"] = ["0: A=i0 B=i1 X=1 Y=1 Z=1", "1: A=i0 B=i1 Z=1", "o0=g0", "o1=g1"],
+        ["swap"] = ["0: A=i0 W=i1 Y=i2", "1: A=i0 W=i2 Y=i1", "o0=g0", "o1=g1"],
+        ["halfsub"] = ["0: A=i0 B=i1 X=1 Y=1", "1: A=i0 B=i1 X=1", "o0=g0", "o1=g1"],
+        ["sort3"] = ["0: A=i0 B=i1 W=i2 X=1 Y=1 Z=1", "1: A=i0 B=i1 X=i2 Y=i2 Z=1", "2: A=i0 B=i1 Z=i2", "o0=g0", "o1=g1", "o2=g2"],
+        ["decoder"] = ["0: A=i0 B=i1 W=1", "1: A=i0 B=i1 X=1", "2: A=i0 B=i1 Y=1", "3: A=i0 B=i1 Z=1", "o0=g0", "o1=g1", "o2=g2", "o3=g3"],
+        ["demux"] = ["0: A=i0 B=i1 W=i2", "1: A=i0 B=i1 X=i2", "2: A=i0 B=i1 Y=i2", "3: A=i0 B=i1 Z=i2", "o0=g0", "o1=g1", "o2=g2", "o3=g3"],
+        ["gray"] = ["0: A=i0 B=i1 X=1 Y=1", "1: A=i1 B=i2 X=1 Y=1", "o0=i0", "o1=g0", "o2=g1"],
+        ["ungray"] = ["0: A=i0 B=i1 X=1 Y=1", "1: A=g0 B=i2 X=1 Y=1", "o0=i0", "o1=g0", "o2=g1"],
+        // found by --pars: when B and BIN differ, the borrow (g0) is NOT A, which is just what DIFF needs
+        ["fullsub"] = ["0: A=i0 B=i1 W=i2 X=i1 Z=i2", "1: A=i1 B=i2 W=i0 X=g0 Y=g0 Z=i0", "o0=g1", "o1=g0"],
+        // B2 flips when A1 A0 = 11; with A2 A1 as selectors, the A1 = 1 cases are A0 and NOT A0 (which is B0)
+        ["inc3"] = ["0: A=i2 W=1", "1: A=i1 B=i2 X=1 Y=1", "2: A=i0 B=i1 X=i2 Y=1 Z=g0", "o0=g2", "o1=g1", "o2=g0"],
+        // P0 = a0 b0, P3 = a1 b1 a0 b0, P2 = a1 b1 NOT(a0 b0), P1 = a1 b0 XOR a0 b1 (picked by a1 a0)
+        ["mul2"] = ["0: A=i1 B=i3 Z=1", "1: A=i1 B=i3 W=1 X=1 Y=1", "2: A=i0 B=i2 Z=g0", "3: A=i0 B=i2 Z=g1",
+                    "4: A=i2 B=i3 X=1 Y=1", "5: A=i0 B=i1 X=i2 Y=i3 Z=g4", "o0=g2", "o1=g3", "o2=g5", "o3=g0"],
+        ["srlatch"] = ["0: A=i0 B=i1 W=g0 Y=1", "o0=g0"],
+        ["reg2"] = ["0: A=i2 W=g0 Y=i0", "1: A=i2 W=g1 Y=i1", "o0=g0", "o1=g1"],
+        // master (g0) open while CLK is 0, slave (g1) open while CLK is 1
+        ["dff"] = ["0: A=i1 W=i0 Y=g0", "1: A=i1 W=g1 Y=g0", "o0=g1"],
+        ["tff"] = ["0: A=i1 W=g2 Y=g0", "1: A=i1 W=g1 Y=g0", "2: A=i0 B=g1 X=1 Y=1", "o0=g1"],
+        // like COUNTER, but Q1 flips when Q0 rises instead of when it falls
+        ["downcount"] = ["0: A=i0 B=g1 W=1 Y=g0 Z=g0", "1: A=i0 W=g1 Y=g0", "2: A=g1 B=g3 W=1 Y=g2 Z=g2", "3: A=g1 W=g3 Y=g2", "o0=g3", "o1=g1"],
+        // a 2-stage Johnson counter: Q0 takes NOT Q1, Q1 takes Q0
+        ["graycount"] = ["0: A=i0 B=g3 W=1 Y=g0 Z=g0", "1: A=i0 W=g1 Y=g0", "2: A=i0 W=g1 Y=g2", "3: A=i0 W=g3 Y=g2", "o0=g3", "o1=g1"],
+        // flip-flop 1 holds the last D; flip-flop 2 takes D AND that on each edge
+        ["twoinrow"] = ["0: A=i1 W=i0 Y=g0", "1: A=i1 W=g1 Y=g0", "2: A=i1 B=g1 X=i0 Y=g2 Z=g2", "3: A=i1 W=g3 Y=g2", "o0=g3"],
+        // Q0 takes Q1 NOR Q0, Q1 takes Q0
+        ["mod3"] = ["0: A=i0 B=g1 W=g4 Y=g0 Z=g0", "1: A=i0 W=g1 Y=g0", "2: A=i0 W=g1 Y=g2", "3: A=i0 W=g3 Y=g2", "4: A=g3 W=1", "o0=g3", "o1=g1"],
+        // SUM = A XOR B XOR carry; the carry flip-flop (g3, g4) takes MAJORITY(A, B, carry)
+        ["serialadd"] = ["0: A=g4 W=1", "1: A=i0 B=i1 W=g4 X=g0 Y=g0 Z=g4", "2: A=i0 B=i1 X=g4 Y=g4 Z=1", "3: A=i2 W=g2 Y=g3", "4: A=i2 W=g4 Y=g3", "o0=g1"],
+        ["shift3"] = ["0: A=i1 W=i0 Y=g0", "1: A=i1 W=g1 Y=g0", "2: A=i1 W=g1 Y=g2", "3: A=i1 W=g3 Y=g2", "4: A=i1 W=g3 Y=g4", "5: A=i1 W=g5 Y=g4",
+                      "o0=g1", "o1=g3", "o2=g5"],
+        ["count3"] = ["0: A=i0 B=g1 W=1 Y=g0 Z=g0", "1: A=i0 W=g1 Y=g0", "2: A=g1 B=g3 W=g2 X=g2 Y=1", "3: A=g1 W=g2 Y=g3",
+                      "4: A=g3 B=g5 W=g4 X=g4 Y=1", "5: A=g3 W=g4 Y=g5", "o0=g5", "o1=g3", "o2=g1"],
+        // a ripple counter whose four latches all go to 0 while RST is 1
+        ["countrst"] = ["0: A=i0 B=i1 W=g2 Y=g0", "1: A=i0 B=i1 W=g1 Y=g0", "2: A=g1 W=1",
+                        "3: A=g1 B=i1 W=g3 Y=g5", "4: A=g1 B=i1 W=g3 Y=g4", "5: A=g4 W=1", "o0=g4", "o1=g1"],
+        // Q0 toggles; Q1 takes Q1 XOR Q0 XOR NOT UP
+        ["updown"] = ["0: A=i0 B=g1 W=1 Y=g0 Z=g0", "1: A=i0 W=g1 Y=g0", "2: A=i1 W=1", "3: A=g1 B=g5 W=g2 X=i1 Y=i1 Z=g2",
+                      "4: A=i0 W=g3 Y=g4", "5: A=i0 W=g5 Y=g4", "o0=g5", "o1=g1"],
+        ["checker"] = ["0: A=i1 B=i3 W=1 Z=1", "b0: R1=i0 R0=i1 C1=i2 C0=i3 D=g0 WE=i4"],
+        ["copy"] = ["b0: R1=i0 R0=i1 C1=i2 C0=i3", "b1: R1=i0 R0=i1 C1=i2 C0=i3 D=r0 WE=i4"],
+        ["invert"] = ["0: A=r0 W=1", "b0: R1=i0 R0=i1 C1=i2 C0=i3", "b1: R1=i0 R0=i1 C1=i2 C0=i3 D=g0 WE=i4"],
+        // the edge rows are R1 = R0, the edge columns C1 = C0
+        ["frame"] = ["0: A=i0 B=i1 W=1 Z=1", "1: A=i2 B=i3 W=1 X=g0 Y=g0 Z=1", "b0: R1=i0 R0=i1 C1=i2 C0=i3 D=g1 WE=i4"],
+        ["diff"] = ["0: A=r0 B=r1 X=1 Y=1", "b0: R1=i0 R0=i1 C1=i2 C0=i3", "b1: R1=i0 R0=i1 C1=i2 C0=i3", "b2: R1=i0 R0=i1 C1=i2 C0=i3 D=g0 WE=i4"],
+        // ROM (r, c) goes to screen (c, 3 - r)
+        ["rot90"] = ["0: A=i0 W=1", "1: A=i1 W=1", "b0: R1=i0 R0=i1 C1=i2 C0=i3", "b1: R1=i2 R0=i3 C1=g0 C0=g1 D=r0 WE=i4"],
+        ["rot180"] = ["0: A=i0 W=1", "1: A=i1 W=1", "2: A=i2 W=1", "3: A=i3 W=1", "b0: R1=i0 R0=i1 C1=i2 C0=i3",
+                      "b1: R1=g0 R0=g1 C1=g2 C0=g3 D=r0 WE=i4"],
+        ["octal"] = ["0: A=i0 B=i2 W=1 X=i1 Y=i1 Z=1", "1: A=i0 B=i1 W=1 X=i2 Y=1 Z=1", "2: A=i0 B=i2 W=1 Y=i1", "3: A=i0 B=i1 W=g0 Y=1 Z=g2",
+                     "4: A=i0 B=i1 X=1 Y=1 Z=g2", "5: A=i0 W=1", "6: A=i1 B=i2 W=1 X=g5 Y=g5 Z=1", "7: A=i0 B=i1 W=g0 X=1 Y=i2 Z=g2",
+                     "o0=g0", "o1=g6", "o2=g1", "o3=g7", "o4=g2", "o5=g3", "o6=g4"],
+        ["bcd"] = ["0: A=i1 B=i2 W=1 X=i3 Y=1 Z=1", "1: A=i1 B=i3 W=1 Y=i2", "2: A=i1 B=i2 W=i0 X=1 Y=1 Z=g1", "3: A=i1 W=1",
+                   "4: A=i1 B=i3 W=1 X=g2 Y=i2 Z=1", "5: A=i2 B=i3 W=1 X=g3 Y=g3 Z=1", "6: A=i0 B=i2 W=g4 X=g2 Y=1", "7: A=i0 B=g2 W=g1 X=i1 Z=1",
+                   "o0=g4", "o1=g5", "o2=g0", "o3=g6", "o4=g1", "o5=g7", "o6=g2"],
+        // COUNTER (g0..g3) feeding DIGIT DISPLAY's decoder
+        ["dispcount"] = ["0: A=i0 B=g1 W=1 Y=g0 Z=g0", "1: A=i0 W=g1 Y=g0", "2: A=g1 B=g3 W=g2 X=g2 Y=1", "3: A=g1 W=g2 Y=g3",
+                         "4: A=g3 B=g1 W=1 Y=1 Z=1", "5: W=1", "6: A=g3 B=g1 W=1 X=1 Z=1", "7: A=g1 W=1", "8: A=g3 B=g1 W=1",
+                         "o0=g4", "o1=g5", "o2=g6", "o3=g4", "o4=g7", "o5=g8", "o6=g3"],
+        ["calc"] = ["0: A=i0 B=i1 X=1", "1: A=i2 B=g0 W=i0 X=i3 Y=1 Z=1", "2: A=i0 B=i2 W=1 X=1 Y=1", "3: A=i1 B=i3 W=1 X=g2 Y=g2 Z=g2",
+                    "4: A=i0 B=i2 W=1 Z=1", "5: A=i1 B=i3 W=g2 X=g1 Y=g1 Z=g4", "6: A=i1 B=i3 W=g2 Z=g4", "7: A=g0 B=g5 W=i0 X=g4 Y=i2",
+                    "8: A=i0 W=1", "9: A=i0 B=g6 W=1 X=g7 Y=1 Z=i1",
+                    "o0=g5", "o1=g3", "o2=g9", "o3=g5", "o4=g6", "o5=g7", "o6=g1"],
+        ["hex"] = ["0: A=i0 W=1", "1: A=i1 W=1", "2: A=i2 W=1", "3: A=i3 W=1", "4: A=i0 B=i3 W=1 Y=1 Z=1", "5: A=i1 B=i2 W=g3 X=g4 Y=i0 Z=g4",
+                   "6: A=i0 B=i1 X=1 Y=1", "7: A=i2 B=g6 W=g3 X=1 Y=i0 Z=g4", "8: A=i2 B=g7 W=i0 X=g6 Y=g1 Z=1", "9: A=i3 B=g6 X=1 Y=1",
+                   "10: A=i1 B=g5 W=g8 X=g3 Y=i3 Z=g7", "11: A=i2 B=g9 W=g1 X=1 Y=g0 Z=g1", "12: A=i0 B=g7 W=i3 X=1 Y=1 Z=g1",
+                   "13: A=i2 B=g9 W=1 X=i0 Y=g4 Z=g0",
+                   "o0=g10", "o1=g11", "o2=g12", "o3=g13", "o4=g5", "o5=g7", "o6=g8"],
+        // the ones half of TWO-DIGIT COUNTER: a 5-stage Johnson counter (g0..g9) and its segment decoder (g13..g20)
+        ["count10"] = ["0: A=i0 B=g9 W=1 Y=g0 Z=g0", "1: A=i0 W=g5 Y=g1", "2: A=i0 W=g6 Y=g2", "3: A=i0 W=g7 Y=g3", "4: A=i0 W=g8 Y=g4",
+                       "5: A=i0 W=g5 Y=g0", "6: A=i0 W=g6 Y=g1", "7: A=i0 W=g7 Y=g2", "8: A=i0 W=g8 Y=g3", "9: A=i0 W=g9 Y=g4",
+                       "13: A=g5 B=g8 W=1 X=1 Y=g6 Z=g9", "14: A=g6 B=g9 W=1 X=1 Y=1", "15: A=g5 B=g6 W=1 X=1 Y=1 Z=g7",
+                       "16: A=g5 B=g7 W=g9 X=g6 Y=g6 Z=1", "17: A=g5 B=g8 W=1 X=g16 Y=g6 Z=g9", "18: A=g5 B=g6 W=g7 Y=1 Z=g7",
+                       "19: A=g9 B=g18 W=1 Y=g8", "20: A=g5 B=g7 W=1 X=g6 Z=g8",
+                       "o0=g13", "o1=g14", "o2=g15", "o3=g17", "o4=g19", "o5=g20", "o6=g16"],
         ["count20"] = ["0: A=i0 B=g9 W=1 Y=g0 Z=g0", "1: A=i0 W=g5 Y=g1", "2: A=i0 W=g6 Y=g2", "3: A=i0 W=g7 Y=g3", "4: A=i0 W=g8 Y=g4",
                        "5: A=i0 W=g5 Y=g0", "6: A=i0 W=g6 Y=g1", "7: A=i0 W=g7 Y=g2", "8: A=i0 W=g8 Y=g3", "9: A=i0 W=g9 Y=g4",
                        "10: A=g9 W=g10 Y=g11", "11: A=g9 B=g10 W=1 Y=g11 Z=g11", "12: W=1",
@@ -119,6 +203,14 @@ static partial class SelfTest
                     break;
                 }
         }
+        // the level menu shows one chapter at a time, so the chapters must cover every puzzle exactly
+        if (Levels.Chapters.Sum(ch => ch.Count) != Levels.All().Count)
+        {
+            Console.WriteLine($"chapters hold {Levels.Chapters.Sum(ch => ch.Count)} puzzles, but there are {Levels.All().Count}");
+            failed++;
+        }
+        var ids = Levels.All().GroupBy(l => l.Id).Where(g => g.Count() > 1).Select(g => g.Key).ToList();
+        if (ids.Count > 0) { Console.WriteLine($"duplicate level ids: {string.Join(", ", ids)}"); failed++; }
         Console.WriteLine(failed == 0 ? "All reference solutions pass." : $"{failed} level(s) failed.");
         return failed == 0 ? 0 : 1;
     }

@@ -167,6 +167,8 @@ public sealed class Game
     Vector2 _panLast;
     const float MinZoom = 6, MaxZoom = 48;
     bool _showLevels;
+    /// <summary>The chapter the level menu shows, or -1 to open it on the current puzzle's chapter.</summary>
+    int _levelPage = -1;
 
     // selection (world cells, inclusive), clipboard, pasting and blueprints
     (int X, int Y) _selA, _selB;
@@ -248,7 +250,11 @@ public sealed class Game
         }
     }
 
-    bool IsUnlocked(int index) => index >= 0 && index <= LastUnlocked;
+    /// <summary>
+    /// Whether a puzzle can be opened: every one up to the first unsolved puzzle, and any puzzle already solved (so a
+    /// puzzle added earlier in the list doesn't lock the ones after it that were solved before it existed).
+    /// </summary>
+    bool IsUnlocked(int index) => index >= 0 && index < _levels.Count && (index <= LastUnlocked || _save.Best.ContainsKey(_levels[index].Id));
     void OpenSandbox() => Open(sandbox: true, _li);
 
     void ShowMenu()
@@ -267,7 +273,7 @@ public sealed class Game
     {
         if (_c is not null) StoreCircuit();
         _inSandbox = sandbox;
-        _li = Math.Clamp(index, 0, LastUnlocked);
+        _li = IsUnlocked(index) ? index : Math.Clamp(index, 0, LastUnlocked);
         _onMenu = false;
         _showLevels = _showBlueprints = _showSaves = _showChips = false;
         var lv = Level;
@@ -2002,6 +2008,9 @@ public sealed class Game
                 else ShowMenu();
                 break;
             case Key.L when !_inSandbox: _showLevels = !_showLevels; break;
+            case Key.Left when _showLevels && _levelPage > 0 && IsUnlocked(Levels.ChapterStart(_levelPage - 1)): _levelPage--; break;
+            case Key.Right when _showLevels && _levelPage >= 0 && _levelPage < Levels.Chapters.Length - 1
+                                && IsUnlocked(Levels.ChapterStart(_levelPage + 1)): _levelPage++; break;
             case Key.M: ShowMenu(); break;
             case Key.N:
             case Key.PageDown: if (!_inSandbox && IsUnlocked(_li + 1)) LoadLevel(_li + 1); break;
@@ -2050,6 +2059,7 @@ public sealed class Game
             _rowRects.Clear();
             DrawLevelMenu();
         }
+        else _levelPage = -1;
         if (_showBlueprints)
         {
             _buttons.Clear();
@@ -3009,7 +3019,7 @@ public sealed class Game
 
     string Hint()
     {
-        if (_showLevels) return "Pick a level. Esc closes this menu.";
+        if (_showLevels) return "Pick a level. Left / Right or the tabs change chapter. Esc closes this menu.";
         if (_painting) return "Painting. Straight across a wire makes a crossing; turning or stopping on it joins it. Esc cancels.";
         if (_rightDown) return "Erasing cells.";
         if (_showBlueprints) return "Click a blueprint to place it. Save new ones by selecting part of a circuit and pressing Ctrl+S. Esc closes.";
@@ -3168,11 +3178,15 @@ public sealed class Game
     void DrawLevelMenu()
     {
         _b.Rect(0, 0, _W, _H, new Color4(0, 0, 0, 0.65f));
-        const float bw = 250, bh = 66, gap = 12;
+        // one chapter at a time, picked with the tabs (or Left / Right); it opens on the current puzzle's chapter
+        if (_levelPage < 0) _levelPage = Levels.ChapterOf(_li);
+        int chapters = Levels.Chapters.Length;
+        int first = Levels.ChapterStart(_levelPage), count = Levels.Chapters[_levelPage].Count;
+        const float bw = 250, bh = 66, gap = 12, tabH = 44;
         int cols = Math.Clamp((int)((_W - 80 + gap) / (bw + gap)), 1, 4);
-        int rows = (_levels.Count + cols - 1) / cols;
+        int rows = (count + cols - 1) / cols;
         float pw = cols * bw + (cols - 1) * gap + 48;
-        float ph = rows * (bh + gap) - gap + 110;
+        float ph = rows * (bh + gap) - gap + 110 + tabH + 50;
         float px = (_W - pw) / 2, py = MathF.Max(10, (_H - ph) / 2);
 
         _b.RoundRect(px, py, pw, ph, 12, Theme.Panel);
@@ -3180,10 +3194,31 @@ public sealed class Game
         _b.Text("SELECT LEVEL", px + 24, py + 22, 3, Theme.Text);
         Button(new RectF(px + pw - 24 - 44, py + 16, 44, 34), "X", () => _showLevels = false);
 
-        for (int i = 0; i < _levels.Count; i++)
+        float tw = (pw - 48 - (chapters - 1) * 6) / chapters;
+        for (int ch = 0; ch < chapters; ch++)
+        {
+            int start = Levels.ChapterStart(ch), n = Levels.Chapters[ch].Count;
+            int solved = _levels.Skip(start).Take(n).Count(l => _save.Best.ContainsKey(l.Id));
+            bool open = IsUnlocked(start);
+            var r = new RectF(px + 24 + ch * (tw + 6), py + 66, tw, tabH);
+            bool hover = open && r.Contains(_mouse);
+            _b.RoundRect(r.X, r.Y, r.W, r.H, 8, ch == _levelPage ? Theme.ButtonHi : hover ? Theme.ButtonHi : Theme.Button.WithAlpha(open ? 1f : 0.45f));
+            if (ch == _levelPage) _b.RoundRectOutline(r.X, r.Y, r.W, r.H, 8, 2, Theme.Accent);
+            _b.Text($"{ch + 1}", r.X + 12, r.Y + 14, 2, open ? Theme.Text : Theme.Dim);
+            if (open)
+                _b.Text($"{solved}/{n}", r.Right - 12 - Batch2D.TextWidth($"{solved}/{n}", 2), r.Y + 14, 2, solved == n ? Theme.Pass : Theme.Dim);
+            else
+                DrawPadlock(r.Right - 26, r.Y + 12, Theme.Dim);
+            int page = ch;
+            _buttons.Add((r, () => { if (open) _levelPage = page; }));
+        }
+        _b.Text($"CHAPTER {_levelPage + 1}: {Levels.Chapters[_levelPage].Name}", px + 24, py + 66 + tabH + 18, 2, Theme.Text);
+
+        for (int i = first; i < first + count; i++)
         {
             var lv = _levels[i];
-            var r = new RectF(px + 24 + i % cols * (bw + gap), py + 70 + i / cols * (bh + gap), bw, bh);
+            int k = i - first;
+            var r = new RectF(px + 24 + k % cols * (bw + gap), py + 70 + tabH + 50 + k / cols * (bh + gap), bw, bh);
             if (!IsUnlocked(i))
             {
                 // locked: dimmed, with a padlock, and not clickable

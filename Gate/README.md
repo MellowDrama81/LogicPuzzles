@@ -77,12 +77,29 @@ Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 | Reset gate states | `R` |
 | Sim speed | `1`-`4` |
 | Main menu | Opens on start; `M` or the MENU button returns to it (Esc in the sandbox). Enter continues puzzles, `L` level select, `S` sandbox |
-| Levels menu (puzzles) | Esc / `L`; `N` / `P` for next/previous level. Puzzles unlock in order: one opens once every puzzle before it is solved, and locked ones show a padlock |
+| Levels menu (puzzles) | Esc / `L`; `N` / `P` for next/previous level. The 64 puzzles come in eight chapters of eight (`Levels.Chapters`), one chapter per page: pick it with the tabs or Left / Right. Puzzles unlock in order: one opens once every puzzle before it is solved, and locked ones show a padlock. A puzzle you have solved stays open even if a new puzzle is added before it |
 | Input sequence (sandbox) | The sidebar's SEQUENCE table: + ROW adds the board's current inputs as a row (after the selected one), - ROW removes the selected or last row, click a 0/1 to flip it and a row to load it onto the board. RUN or `T` plays the rows in order and records each output, like a puzzle's tests; KEEP STATE / RESET EACH ROW picks whether the circuit keeps its state between rows. Saved with the board, in named saves too, and undoable |
 | Named saves (sandbox) | `O` or the SAVES button lists them: click one to load it (Ctrl+Z undoes the load), DEL removes it after a YES/NO check. SAVE BOARD or Ctrl+Shift+S saves the whole board under a name; an existing name is replaced |
 | Pan / zoom | Middle-drag or arrow keys / mouse wheel; Home recentres. Every board grows as you pan, in puzzles too |
 
 Clicking a row of the truth table loads its inputs, so you can watch the circuit handle that case.
+
+## Puzzles
+
+64 puzzles in eight chapters, each a little harder than the last (par is the fewest gates the reference solution uses):
+
+| Chapter | Puzzles | Par |
+|---|---|---|
+| 1. First gates | inverter, AND, OR (no gate: wired-OR), NAND, NOR, XOR, equal, A but not B | 0-1 |
+| 2. Three inputs | triple AND, either and C, selector, majority, triple NAND, exactly one, parity 3, 4:1 mux | 1-2 |
+| 3. Several outputs | sort 2, half adder, crossover, half subtractor, sort 3, decoder, demux, Gray code | 2-4 |
+| 4. Arithmetic | from Gray code, full adder, full subtractor, parity 4, plus one, comparator, 2-bit adder, multiplier | 2-6 |
+| 5. Memory | set and reset, D latch, 2-bit register, flip-flop, toggle, toggle enable, counter, countdown | 1-4 |
+| 6. Sequences | Gray counter, two in a row, count to three, serial adder, shift register, 3-bit counter, reset button, up and down | 4-6 |
+| 7. ROM and screen | checkerboard, copy, negative, frame, spot the difference, mirror, quarter turn, upside down | 0-4 |
+| 8. Displays | digit display, octal digit, decimal digit, scoreboard, calculator, hex digit, one-digit counter, two-digit counter | 5-21 |
+
+Each chapter that brings in something new (memory, ROMs and screens) starts gently again. `--selftest` checks every puzzle's reference solution and that the chapters cover every puzzle.
 
 ## Simulation rules
 
