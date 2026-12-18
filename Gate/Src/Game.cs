@@ -59,6 +59,11 @@ public sealed class Game
     static readonly int[] Speeds = { 4, 15, 60, 1000 };
     static readonly string[] PinNames = { "A", "B", "W", "X", "Y", "Z" };
     static readonly string[] PinWhere = { "left, upper", "left, lower", "top left", "top right", "bottom left", "bottom right" };
+    static readonly string[] PinRole =
+    {
+        "select, first bit", "select, second bit",
+        "data, picked when A=0 B=0", "data, picked when A=0 B=1", "data, picked when A=1 B=0", "data, picked when A=1 B=1",
+    };
 
     /// <summary>Names of the 16 two-input functions, indexed by the fixed W X Y Z bits (W is the high bit).</summary>
     static readonly string[] FuncNames =
@@ -2652,7 +2657,54 @@ public sealed class Game
         var to = GateOutPos(g);
         Span<Vector2> path = stackalloc Vector2[3] { from, new(from.X, to.Y), to };
         bool pathOn = _c.PinValue(g, GateCell.W + gate.Selected);
-        _b.Polyline(path, MathF.Max(1.5f, _t * 0.1f), pathOn ? Theme.On : (active ? Theme.WireOff : Theme.PanelEdge));
+        var pathCol = pathOn ? Theme.On : (active ? Theme.WireOff : Theme.PanelEdge);
+        float arrow = _t * 0.3f;
+        _b.Polyline(path[..2], MathF.Max(1.5f, _t * 0.1f), pathCol);
+        Span<Vector2> tail = stackalloc Vector2[2] { path[1], new(to.X - _t * 0.22f - arrow * 0.8f, to.Y) };
+        _b.Polyline(tail, MathF.Max(1.5f, _t * 0.1f), pathCol);
+        // an arrowhead into the output pin: the signal leaves the gate here
+        float tip = to.X - _t * 0.22f;
+        _b.Triangle(new(tip, to.Y), new(tip - arrow, to.Y - arrow * 0.7f), new(tip - arrow, to.Y + arrow * 0.7f), pathCol);
+
+        DrawGatePinLabels(r, gate.Selected, active);
+    }
+
+    /// <summary>
+    /// Labels each input pin with its name, coloured by what it does: A and B (blue) are the select pins,
+    /// W..Z (amber) the data pins, each with the A B values that pick it. The picked data pin is brighter.
+    /// Too small to read when zoomed far out, so they're left off then.
+    /// </summary>
+    void DrawGatePinLabels(RectF r, int selected, bool active)
+    {
+        float s = _t * 0.055f;   // a letter is 7 * s tall, about 0.4 of a cell
+        if (s < 0.8f) return;
+        float alpha = active ? 1f : 0.55f;
+        var sel = Theme.Accent.WithAlpha(alpha);
+        float u = _t;   // body cells: pins sit on cells 1 and 3 of each 5-cell side
+
+        // select pins on the left, just inside the body beside each pin
+        _b.TextCentered("A", r.X + 0.62f * u, r.Y + 1.5f * u, s, sel);
+        _b.TextCentered("B", r.X + 0.62f * u, r.Y + 3.5f * u, s, sel);
+
+        // data pins on top and bottom: the letter on the inner side of the pin (clear of the signal path
+        // running straight down from it), and under/over it the A B values that select it
+        bool codes = s >= 1.1f;
+        for (int k = 0; k < 4; k++)
+        {
+            bool top = k < 2, left = (k & 1) == 0;
+            float px = r.X + (left ? 1.5f : 3.5f) * u;
+            float lx = px + (left ? 0.55f : -0.55f) * u;
+            float ly = top ? r.Y + 0.6f * u : r.Bottom - 0.6f * u;
+            var col = Theme.Warn.WithAlpha(k == selected ? alpha : 0.55f * alpha);
+            _b.TextCentered(PinNames[GateCell.W + k], lx, ly, s, col);
+            if (codes)
+            {
+                string code = $"{k >> 1}{k & 1}";
+                float cs = s * 0.7f;
+                float cy = ly + (top ? 1 : -1) * (7 * s / 2 + 2 + 7 * cs / 2);
+                _b.TextCentered(code, lx, cy, cs, Theme.Dim.WithAlpha(alpha));
+            }
+        }
     }
 
     string ClockHover(int i)
@@ -3018,10 +3070,10 @@ public sealed class Game
         {
             case PinKind.GateIn:
                 return IsDriven(p)
-                    ? $"Pin {PinNames[p.Pin]} ({PinWhere[p.Pin]}) is wired. Right-click disconnects it."
-                    : $"Pin {PinNames[p.Pin]} ({PinWhere[p.Pin]}) is unwired, fixed at {(_c.Gates[p.Index].Fixed[p.Pin] ? 1 : 0)}. Click to toggle, drag to paint a wire.";
+                    ? $"Pin {PinNames[p.Pin]} ({PinRole[p.Pin]}; {PinWhere[p.Pin]}) is wired. Right-click disconnects it."
+                    : $"Pin {PinNames[p.Pin]} ({PinRole[p.Pin]}; {PinWhere[p.Pin]}) is unwired, fixed at {(_c.Gates[p.Index].Fixed[p.Pin] ? 1 : 0)}. Click to toggle, drag to paint a wire.";
             case PinKind.GateOut:
-                return "Gate output. Drag from here to paint a wire. Right-click disconnects.";
+                return "Gate output: the data pin A and B pick, one step later. Drag from here to paint a wire. Right-click disconnects.";
             case PinKind.LevelIn:
                 return IsButton(p.Index)
                     ? $"Button {InName(p.Index)} = {(_c.Inputs[p.Index] ? 1 : 0)}. Hold the mouse down on it for 1. Drag to paint a wire."

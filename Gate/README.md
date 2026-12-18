@@ -11,7 +11,7 @@ The board is a 2D grid of identical **gates**. Each gate has six inputs and one 
 | 1 | 0 | Y |
 | 1 | 1 | Z |
 
-Each gate is drawn as a square: A and B on the left, W and X on top, Y and Z on the bottom (each pin one cell in from a corner), and the output in the middle of the right side. A line inside the square shows which data pin is currently selected. A and B choose which of W, X, Y, Z goes to the output. An unwired input is a hollow ring that holds a fixed value (grey = 0, green = 1); click it to toggle. Any input can be wired instead, including W..Z, so a single gate can work as a 4:1 multiplexer. Wire gates together to make each level's outputs match its truth table.
+Each gate is drawn as a square: A and B on the left, W and X on top, Y and Z on the bottom (each pin one cell in from a corner), and the output in the middle of the right side. Inside the square each input is labelled by its role: A and B (blue) are the select pins, and W, X, Y, Z (amber) are the data pins, each with the A B values that pick it (00, 01, 10, 11; left off when zoomed far out). A line inside the square shows which data pin is currently selected, ending in an arrow at the output. A and B choose which of W, X, Y, Z goes to the output. An unwired input is a hollow ring that holds a fixed value (grey = 0, green = 1); click it to toggle. Any input can be wired instead, including W..Z, so a single gate can work as a 4:1 multiplexer. Wire gates together to make each level's outputs match its truth table.
 
 ## Build & run
 
