@@ -1,7 +1,7 @@
 <Project>
 
   <!--
-    The Vulkan renderer the games use: imported by Mux\Mux.csproj, Demux\Demux.csproj, Nand\Nand.csproj and Nor\Nor.csproj.
+    The Vulkan renderer the games use: imported by Mux\Mux.csproj, Demux\Demux.csproj, Nand\Nand.csproj, Nor\Nor.csproj and NandCubed\NandCubed.csproj.
     It links the shared C# files into the project, compiles the GLSL shaders to SPIR-V with glslc
     (Vulkan SDK) and embeds them in the assembly, where VulkanRenderer loads them by name.
   -->

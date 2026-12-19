@@ -1,8 +1,8 @@
-# RGB
+# NAND³
 
-A fifth logic puzzle game, on DEMUX's hex-grid circuit board, where every signal is a colour. C# (.NET 8), to be drawn with the same Vulkan renderer (`..\Shared`).
+A fifth logic puzzle game, a cousin of NAND, on DEMUX's hex-grid circuit board, where every signal is a colour. C# (.NET 8), drawn with the same Vulkan renderer (`..\Shared`).
 
-**Status: design only.** Nothing here is built yet; this file is the plan. "RGB" is a working name.
+The name is NAND³, said "Nand Cubed": a NAND of three bits, on signals of three bits. Wherever the game shows its name (title bar, title screen, icon), the 3 is a superscript, drawn smaller and raised after NAND, never as a plain "NAND3"; where only plain text fits (file and folder names, the save path), it's written NandCubed.
 
 ## Signals
 
@@ -57,7 +57,7 @@ Wiring is DEMUX's:
 
 ## Inputs and outputs
 
-A puzzle's inputs and outputs are each either a **bit** (black or white) or a **colour** (any of the eight). Click a bit input to toggle it; click a colour input to step to the next colour (Shift+click goes back), in the order of the table above. An output is checked on all three bits, and when a test row is loaded, a wrong output shows the colour it should be beside it.
+A puzzle's inputs and outputs are each either a **bit** (black or white) or a **colour** (any of the eight). Click a bit input to toggle it; click a colour input to step to the next colour (Shift+click goes back), in the order of the table above. An output is checked on all three bits. A wire, pin or terminal is drawn in the colour it carries (black as an unlit grey); colour terminals have an amber edge. When a test row is loaded, each output's edge turns green or red and its lamp shows the letter of the colour it should be (K for black).
 
 ## Power-on
 
@@ -65,34 +65,36 @@ Every part starts as if its inputs were black: NANDs white, MIXes and SPLITs bla
 
 ## Levels
 
-64 puzzles in eight chapters of eight, each a step harder than the last. Colour levels treat a colour as a number from 0 to 7 where it helps: red is 4, green 2 and blue 1.
+64 puzzles in eight chapters of eight, each a step harder than the last. Where it helps, a colour is a number from 0 to 7: red is 4, green 2 and blue 1. Pars are the part counts of the reference solutions in `Src/Program.cs`.
 
-1. **Black and white:** a plain wire, NOT, NAND (MIX then NAND), AND, a three-input NAND, OR, NOR and XOR. Only bits, no colours yet.
-2. **Colour:** split a colour, build one, keep only the red, swap red and blue, turn the colours round, the opposite colour, is it white, is it grey (black or white).
-3. **Light:** where two colours overlap (bit by bit AND), adding two lights (bit by bit OR), the difference of two colours (XOR), are two colours the same, is it a primary (one bit on), is it a mixed colour (two on), how bright (count the bits), the brighter of two.
-4. **Colours as numbers:** next colour (add one), parity, greater-than, add two colours (mod 8), colour to one of eight lamps, eight lamps to a colour, pick one of two colours, pick one of four bits.
-5. **Memory:** a sticky bit, a set/reset latch, a held bit with enable, a held colour with enable, a lock that opens to a sequence of colours, a flip-flop, a toggle, a colour flip-flop.
-6. **Arithmetic:** negate a colour, subtract, a full adder, compare two colours as numbers, add with carry out, primes, the bigger of two, multiply two bits by a colour.
-7. **Clockwork:** a light that runs red, green, blue, a counter 0 to 7 shown as a colour, a counter that counts down, running parity, a shift register of colours, traffic lights (red, red and yellow, green, yellow), a counter with pause, a Gray-code counter.
-8. **Machines:** add two six-bit numbers (two colours each), add or subtract, six-bit equality, an eight-way colour selector, a colour accumulator, a four-colour register file, a six-bit counter, a colour sequencer that plays back what it was shown.
+| # | Chapter | Puzzles (par) |
+|---|---|---|
+| 1 | Black and white | WIRE (0), NOT (1), NAND (2), AND (3), NOT ALL (2), OR (4), NOR (5), XOR (8) |
+| 2 | Colour | SPLIT (1), MIX (1), RED ONLY (1), SWAP (2), TURN (2), IS IT WHITE (2), OPPOSITE (5), ANY LIGHT (6) |
+| 3 | Spotting colours | SPOT YELLOW (4), PRIMARY (12), GREY (9), MOSTLY ON (9), TWO LIGHTS (12), ODD (16), BRIGHTNESS (19), SORT THE LIGHTS (18) |
+| 4 | Colours as numbers | DOUBLE (2), HALF (2), NEXT (20), PREVIOUS (24), NEGATE (20), EIGHT LAMPS (27), PICK (20), ADD (46) |
+| 5 | Memory | STICKY (6), LATCH (7), HOLD (8), READ / WRITE (11), HOLD A COLOUR (25), IN ORDER (12), FLIP-FLOP (17), TOGGLE (20) |
+| 6 | Arithmetic | HALF ADDER (9), FULL ADDER (18), LIGHT SWITCH (10), COMPARE (11), PRIME (8), TIMES THREE (22), FULL SUBTRACTOR (18), SUBTRACT (48) |
+| 7 | Clockwork | RUNNING PARITY (28), COUNTER (46), TRAFFIC LIGHTS (51), COUNTDOWN (46), SNAPSHOT (50), SHIFT (33), PAUSE (55), COLOUR COUNTER (74) |
+| 8 | Machines | SAME COLOUR (32), BIGGER (27), ADD OR SUBTRACT (79), BIG ADDER (105), GRAY COUNTER (54), EIGHT-WAY SELECTOR (46), FOUR-BIT COUNTER (100), ACCUMULATOR (101) |
 
-Each puzzle has a truth table and a par: the fewest parts, counting every NAND, MIX and SPLIT. TEST, the level menu, the speed controls and clicking a row to load it work as in DEMUX.
+Each puzzle has a truth table and a par, counting every NAND, MIX and SPLIT. TEST, the level menu, the speed controls and clicking a row to load it work as in DEMUX.
 
 ## Sandbox, blueprints and chips
 
 As in DEMUX: **SANDBOX** is an open board with IN, OUT and CLOCK tools (an IN placed in the sandbox starts as a bit; pressing C over it makes it a colour, or back). Named sandbox saves, blueprints (Shift+drag to select, Ctrl+C / X / V, Ctrl+S) and chips (Ctrl+P in the sandbox) work the same way, and chips use DEMUX's layout: a line of hexes with inputs down the left and outputs down the right. A chip's pins carry colours like any other.
 
-## Build & run (planned)
+## Build & run
 
 ```powershell
 dotnet run
 ```
 
-- `dotnet run -- --pars [levelId|all] [seconds]` will find the fewest parts each puzzle needs, as in the other games.
-- `dotnet run -- --selftest` will run a reference solution for every level (within par) and check the parts, filters, links, crossings, rotation, clocks, blueprints, chips and saves on real boards.
+- `dotnet run -- --pars [levelId|all] [seconds]` searches for the fewest parts a puzzle needs (120 seconds each by default). It covers only combinational puzzles with at most 64 table rows, and in practice settles those of about six parts or fewer; memory, clockwork and the bigger puzzles are skipped, so their pars come from the reference solutions alone.
+- `dotnet run -- --selftest` runs a reference solution for every level (within par, and memory levels with power-on settling both ways) and checks the parts, filters, links, crossings, rotation, clocks, blueprints, chips and saves on real boards.
 - `dotnet run -- --validate` turns on the Vulkan validation layer.
 
-Progress will be saved to `%LOCALAPPDATA%\RgbGame\save.json`; `RGB_SAVE_PATH` will choose another file.
+Progress is saved to `%LOCALAPPDATA%\NandCubedGame\save.json`; `NANDCUBED_SAVE_PATH` chooses another file.
 
 ## Controls
 
@@ -103,9 +105,5 @@ As in DEMUX, with the tools renumbered for the three parts:
 | Tools | 1 wire, 2 cross, 3 NAND, 4 MIX, 5 SPLIT, 6 erase (7 in, 8 out, 9 clock in the sandbox) |
 | Rotate | R over a part (or, elsewhere, the rotation for the next part) |
 | Set an input | Click it: a bit toggles, a colour steps to the next (Shift+click goes back) |
+| Colour or bit | C over a sandbox IN or OUT |
 | Everything else | Pan, zoom, undo, select, copy and paste, blueprints, saves, chips, simulation, test and the title screen as in DEMUX |
-
-## Open questions
-
-- **Par:** count every part (as above), or only NANDs, which would make MIX and SPLIT free and the puzzles closer to NAND's?
-- **Name:** RGB for now.
