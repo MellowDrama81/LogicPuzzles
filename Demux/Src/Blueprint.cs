@@ -1,7 +1,7 @@
 using System.Numerics;
 using System.Text.Json.Serialization;
 
-namespace Gates;
+namespace Demux;
 
 /// <summary>
 /// A packaged circuit (sandbox): the netlist of the selection it was made from, with nested chips already

@@ -1,10 +1,10 @@
 using System.Numerics;
 using Gate.Rendering;
-using Gate.Sim;
+using Mux.Sim;
 using Silk.NET.Input;
 using Silk.NET.Windowing;
 
-namespace Gate;
+namespace Mux;
 
 public readonly record struct RectF(float X, float Y, float W, float H)
 {
@@ -2915,7 +2915,7 @@ public sealed class Game
     {
         _b.Rect(0, 0, _W, TopH, Theme.Panel);
         _b.Rect(0, TopH - 1, _W, 1, Theme.PanelEdge);
-        _b.Text("GATE", 20, (TopH - 28) / 2, 4, Theme.Accent);
+        _b.Text("MUX", 20, (TopH - 28) / 2, 4, Theme.Accent);
 
         var lv = Level;
         string title = _inSandbox ? lv.Name : $"{_li + 1}/{_levels.Count}  {lv.Name}";
@@ -3970,7 +3970,7 @@ public sealed class Game
         // title, with a gate beside it
         float titleY = MathF.Max(40, _H * 0.16f);
         const float ts = 12;
-        float tw = Batch2D.TextWidth("GATE", ts);
+        float tw = Batch2D.TextWidth("MUX", ts);
         float gs = 84, gx = cx - (tw + gs + 40) / 2, gy = titleY - 2;
         _b.RoundRect(gx, gy, gs, gs, 14, Theme.GateBody);
         _b.RoundRectOutline(gx, gy, gs, gs, 14, 3, Theme.GateEdge);
@@ -3980,7 +3980,7 @@ public sealed class Game
         Span<Vector2> path = stackalloc Vector2[3] { new(gx + gs * 0.3f, gy + 12), new(gx + gs * 0.3f, gy + gs / 2), new(gx + gs - 10, gy + gs / 2) };
         _b.Polyline(path, 4, Theme.On);
         _b.Rect(gx + gs + 6, gy + gs / 2 - 4, 34, 8, Theme.On);
-        _b.Text("GATE", gx + gs + 40, titleY, ts, Theme.Accent);
+        _b.Text("MUX", gx + gs + 40, titleY, ts, Theme.Accent);
         _b.TextCentered("A LOGIC PUZZLE", cx, titleY + gs + 30, 2.5f, Theme.Dim2);
 
         // choices

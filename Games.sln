@@ -3,9 +3,9 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Gate", "Gate\Gate.csproj", "{21AA1236-BE4C-4C5A-9007-C4809903C959}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mux", "Mux\Mux.csproj", "{21AA1236-BE4C-4C5A-9007-C4809903C959}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Gates", "Gates\Gates.csproj", "{4F8984FD-989C-40D4-A6F5-417EB01E78C3}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Demux", "Demux\Demux.csproj", "{4F8984FD-989C-40D4-A6F5-417EB01E78C3}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nand", "Nand\Nand.csproj", "{D5C2192B-42AE-4CFB-B368-BF7A21DA6232}"
 EndProject

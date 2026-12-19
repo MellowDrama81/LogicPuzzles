@@ -4,8 +4,8 @@ Four logic puzzle games in C# (.NET 8), drawn with Vulkan (Silk.NET) and sharing
 
 | Folder | What's in it |
 |---|---|
-| [`Gate/`](Gate/README.md) | **GATE**: a square grid of 4-to-1 selector gates, wired cell by cell |
-| [`Gates/`](Gates/README.md) | **GATES**: a hex-grid circuit board; each gate has inputs A and B and four outputs, one for each combination of A and B |
+| [`Mux/`](Mux/README.md) | **MUX**: a square grid of 4-to-1 selector gates, wired cell by cell |
+| [`Demux/`](Demux/README.md) | **DEMUX**: a hex-grid circuit board; each gate has inputs A and B and four outputs, one for each combination of A and B |
 | [`Nand/`](Nand/README.md) | **NAND**: a hex grid with one gate, a NAND with a pin on every other side; no wires, just painted hexes, and bridges where paths cross |
 | [`Nor/`](Nor/README.md) | **NOR**: NAND's twin, built from NOR gates instead |
 | `Shared/` | The Vulkan renderer, 2D batch, bitmap font and shaders the games use. `Rendering.props` links them into each project, and gives each game its icon. |

@@ -1,4 +1,4 @@
-namespace Gate;
+namespace Mux;
 
 public readonly record struct GridPt(int X, int Y);
 

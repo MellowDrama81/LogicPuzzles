@@ -1,4 +1,4 @@
-namespace Gate.Sim;
+namespace Mux.Sim;
 
 public sealed record TestRow(bool[] In, bool[] Out)
 {

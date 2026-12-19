@@ -1,4 +1,4 @@
-namespace Gates;
+namespace Demux;
 
 public sealed record TestRow(bool[] In, bool[] Out);
 

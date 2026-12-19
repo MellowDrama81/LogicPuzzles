@@ -1,4 +1,4 @@
-namespace Gates;
+namespace Demux;
 
 public enum CellKind { Wire, Cross, Gate, In, Out, Clock, Chip }
 

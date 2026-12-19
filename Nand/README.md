@@ -1,6 +1,6 @@
 # NAND
 
-A third logic puzzle game on a hex grid, a cousin of GATES with one gate and no wires. C# (.NET 8), drawn with the same Vulkan renderer (`..\Shared`: `Rendering.props` links its code and shaders into this project).
+A third logic puzzle game on a hex grid, a cousin of DEMUX with one gate and no wires. C# (.NET 8), drawn with the same Vulkan renderer (`..\Shared`: `Rendering.props` links its code and shaders into this project).
 
 ## The gate
 
@@ -19,7 +19,7 @@ Every gate starts with its output on. Gates in a loop can then flicker forever w
 
 ## Levels
 
-64 puzzles in eight chapters of eight, the same as GATES' but built from NANDs:
+64 puzzles in eight chapters of eight, the same as DEMUX' but built from NANDs:
 
 1. **First gates:** a painted path, then NAND, NOT, AND, OR, NOR, XOR and SAME.
 2. **Several outputs:** bridges, a half adder, a comparator, a decoder.
@@ -30,9 +30,9 @@ Every gate starts with its output on. Gates in a loop can then flicker forever w
 7. **Clockwork:** running parity, counters up and down, snapshot and shift registers, a counter with pause, a three-bit counter.
 8. **Machines:** a three-to-eight decoder, add or subtract, four-bit equality and addition, a Gray-code counter, an eight-way selector, a four-bit counter and an accumulator.
 
-Each board's size follows from its par, so bigger puzzles get more room. TEST plays the rows one step at a time, as in GATES: `-` `+` under the table (or `[` `]`) set the speed, Space pauses and `.` steps; T again skips to the end, Esc stops. Click a row to load its inputs onto the board.
+Each board's size follows from its par, so bigger puzzles get more room. TEST plays the rows one step at a time, as in DEMUX: `-` `+` under the table (or `[` `]`) set the speed, Space pauses and `.` steps; T again skips to the end, Esc stops. Click a row to load its inputs onto the board.
 
-The title screen, level menu, sandbox (IN 5, OUT 6, CLOCK 7), named sandbox saves, blueprints (Shift+drag to select, Ctrl+C / X / V, Ctrl+S) and chips (Ctrl+P in the sandbox) work as in GATES. A chip is a line of hexes with its pins on every other hex, inputs on the NW side and outputs on the NE side, so the hexes in front of its pins never touch each other. A pasted blueprint can replace paint but not gates, chips or terminals.
+The title screen, level menu, sandbox (IN 5, OUT 6, CLOCK 7), named sandbox saves, blueprints (Shift+drag to select, Ctrl+C / X / V, Ctrl+S) and chips (Ctrl+P in the sandbox) work as in DEMUX. A chip is a line of hexes with its pins on every other hex, inputs on the NW side and outputs on the NE side, so the hexes in front of its pins never touch each other. A pasted blueprint can replace paint but not gates, chips or terminals.
 
 ## Build & run
 

@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace Gates;
+namespace Demux;
 
 /// <summary>
 /// Dev aid (--pars [level|all] [seconds]): finds the fewest gates each puzzle needs, with one driver per wire (two

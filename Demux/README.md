@@ -1,6 +1,6 @@
-# GATES
+# DEMUX
 
-A second logic puzzle game, played on a hex-grid circuit board. C# (.NET 8), drawn with the same Vulkan renderer as GATE (`..\Shared`: `Rendering.props` links its code and shaders into this project, not copies).
+A second logic puzzle game, played on a hex-grid circuit board. C# (.NET 8), drawn with the same Vulkan renderer as MUX (`..\Shared`: `Rendering.props` links its code and shaders into this project, not copies).
 
 ## The gate
 
@@ -17,7 +17,7 @@ Unrotated, A is on the NW side and B on the SW side, and the outputs run clockwi
 
 ## The board
 
-- **Wires and links:** dragging with the WIRE tool paints wire cells and **links** each hex to the one before it. Two neighbouring cells connect only when they're linked. On a hex grid the cells beside two neighbouring sides of a gate touch each other, so joining every neighbour (as GATE does) would short A to B. Drag out of or into a gate, input or output to link it to the wire. A wire joins all its links.
+- **Wires and links:** dragging with the WIRE tool paints wire cells and **links** each hex to the one before it. Two neighbouring cells connect only when they're linked. On a hex grid the cells beside two neighbouring sides of a gate touch each other, so joining every neighbour (as MUX does) would short A to B. Drag out of or into a gate, input or output to link it to the wire. A wire joins all its links.
 - **Short circuits:** a net can have only one driver: a gate output, an input or a clock. Any edit that would join two of them on one net (painting or linking a wire, turning a crossing back into a wire, placing or turning a gate, pasting, placing a chip) is refused and undone, with a message; a drag is checked as a whole when you let go. So OR, XOR, NAND and the like take two gates: the first gate's outputs feed the second. A save from when such nets carried an OR (wired-OR) can still have some: they are drawn red, read 0, and the tests fail until they're fixed.
 - **Crossings:** click a wire with the CROSS tool to turn it into a crossing. Links on opposite sides pass straight through, and each of the three axes stays separate from the others. Click a crossing again to turn it back into a wire. Only the wires that pass through are drawn: each one after the first is drawn as a bridge over a gap in the ones below it, and a crossing with no wires is a small ring.
 - **Gates on wires:** a gate or crossing dropped on a wire keeps the wire's links, so you can route first and drop the gate in afterwards.
@@ -67,7 +67,7 @@ A chip is a line of hexes with its inputs down the left side (on each hex's NW s
 
 ## Build & run
 
-From this folder (requires the .NET 8 SDK and the Vulkan SDK for `glslc`, as for GATE):
+From this folder (requires the .NET 8 SDK and the Vulkan SDK for `glslc`, as for MUX):
 
 ```powershell
 dotnet run
@@ -77,7 +77,7 @@ dotnet run
 - `dotnet run -- --selftest` runs a reference solution for every level against its tests (within par), and checks hex coordinates, links, crossings, rotation, clocks, blueprints (copy, paste, turning) chips (packaging, turning, nesting, saving) and named sandbox saves (save, replace, load, delete) on real boards.
 - `dotnet run -- --validate` turns on the Vulkan validation layer.
 
-Progress, boards, named sandbox saves, blueprints and chips are saved to `%LOCALAPPDATA%\GatesGame\save.json`; set `GATES_SAVE_PATH` to use another file.
+Progress, boards, named sandbox saves, blueprints and chips are saved to `%LOCALAPPDATA%\DemuxGame\save.json`; set `DEMUX_SAVE_PATH` to use another file. The game used to be called GATES: the first time DEMUX starts, a save in `%LOCALAPPDATA%\GatesGame` is copied across (the old file is left in place).
 
 ## Controls
 

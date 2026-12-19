@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Gates;
+namespace Demux;
 
 public sealed class SavedCell
 {
@@ -45,7 +45,7 @@ public sealed class LevelSave
     public int Best { get; set; }      // fewest gates in a passing circuit, 0 = none yet
 }
 
-/// <summary>Progress and boards, kept in %LOCALAPPDATA%\GatesGame\save.json (or GATES_SAVE_PATH).</summary>
+/// <summary>Progress and boards, kept in %LOCALAPPDATA%\DemuxGame\save.json (or DEMUX_SAVE_PATH).</summary>
 public sealed class SaveData
 {
     public Dictionary<string, LevelSave> Levels { get; set; } = new();
@@ -55,9 +55,30 @@ public sealed class SaveData
     public List<ChipDef> ChipDefs { get; set; } = new();      // every chip a board, blueprint, save or the menu uses
     public List<NamedSave> SandboxSaves { get; set; } = new();
 
-    static string FilePath => Environment.GetEnvironmentVariable("GATES_SAVE_PATH") is { Length: > 0 } p
+    static string FilePath => Environment.GetEnvironmentVariable("DEMUX_SAVE_PATH") is { Length: > 0 } p
         ? p
-        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GatesGame", "save.json");
+        : DefaultPath;
+
+    static readonly string DefaultPath =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DemuxGame", "save.json");
+
+    /// <summary>
+    /// The game was called GATES and saved to %LOCALAPPDATA%\GatesGame. The first time DEMUX runs, that save is
+    /// copied to DemuxGame (the old file is left where it was).
+    /// </summary>
+    static SaveData()
+    {
+        try
+        {
+            string old = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GatesGame", "save.json");
+            if (!File.Exists(DefaultPath) && File.Exists(old))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(DefaultPath)!);
+                File.Copy(old, DefaultPath);
+            }
+        }
+        catch { }
+    }
 
     static readonly JsonSerializerOptions Options = new()
     {

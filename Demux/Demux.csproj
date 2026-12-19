@@ -6,8 +6,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <RootNamespace>Gates</RootNamespace>
-    <AssemblyName>Gates</AssemblyName>
+    <RootNamespace>Demux</RootNamespace>
+    <AssemblyName>Demux</AssemblyName>
   </PropertyGroup>
 
   <Import Project="..\Shared\Rendering.props" />

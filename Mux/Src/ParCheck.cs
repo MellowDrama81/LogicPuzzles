@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using Gate.Sim;
+using Mux.Sim;
 
 /// <summary>
 /// Dev aid (--pars): searches for solutions with fewer gates than par. Every wire has at most one driver (two

@@ -1,6 +1,6 @@
-using Gate.Sim;
+using Mux.Sim;
 
-namespace Gate;
+namespace Mux;
 
 /// <summary>
 /// Converts saves made when gates were 3x3 (pins on the corners) to 5x5 gates (pins one cell in from the corners).

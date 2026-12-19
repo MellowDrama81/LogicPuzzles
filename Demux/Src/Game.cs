@@ -3,7 +3,7 @@ using Gate.Rendering;
 using Silk.NET.Input;
 using Silk.NET.Windowing;
 
-namespace Gates;
+namespace Demux;
 
 static class Theme
 {
@@ -1104,7 +1104,7 @@ public sealed class Game
     {
         _b.Rect(0, 0, _W, TopH, Theme.Panel);
         _b.Rect(0, TopH - 1, _W, 1, Theme.PanelEdge);
-        _b.Text("GATES", 18, 18, 3, Theme.Accent);
+        _b.Text("DEMUX", 18, 18, 3, Theme.Accent);
         Button(new RectF(130, 12, 90, 32), "MENU", ToMenu);
 
         float x = SideW;
@@ -1988,11 +1988,11 @@ public sealed class Game
         // the title: a gate stepping through its four outputs, and the name
         float titleY = MathF.Max(36, _H * 0.13f);
         const float hr = 15, gz = 62;
-        var (tw, th) = WireTextSize("GATES", hr);
+        var (tw, th) = WireTextSize("DEMUX", hr);
         float total = gz * 2 + 48 + tw;
         var gp = new Vector2(cx - total / 2 + gz, titleY + th / 2);
         DrawTitleGate(gp, gz);
-        DrawWireText("GATES", cx - total / 2 + gz * 2 + 48, titleY, hr, Theme.On);
+        DrawWireText("DEMUX", cx - total / 2 + gz * 2 + 48, titleY, hr, Theme.On);
         float y = titleY + th + 30;
         _b.TextCentered("LOGIC ON A HEX BOARD", cx, y, 2.5f, Theme.Dim2);
         y += 46;
@@ -2056,11 +2056,11 @@ public sealed class Game
     /// </summary>
     static readonly Dictionary<char, (int W, (int C, int H)[][] Wires)> WireGlyphs = new()
     {
-        ['G'] = (3, [[(2, 1), (1, 0), (0, 1), (0, 3), (0, 5), (0, 7), (1, 8), (2, 7), (2, 5), (1, 4)]]),
-        ['A'] = (3, [[(0, 7), (0, 5), (0, 3), (0, 1), (1, 0), (2, 1), (2, 3), (2, 5), (2, 7)], [(0, 5), (1, 4), (2, 5)]]),
-        ['T'] = (3, [[(0, 1), (1, 0), (2, 1)], [(1, 0), (1, 2), (1, 4), (1, 6), (1, 8)]]),
+        ['D'] = (4, [[(0, 1), (0, 3), (0, 5), (0, 7), (1, 8), (2, 7), (3, 6), (3, 4), (3, 2), (2, 1), (1, 0), (0, 1)]]),
         ['E'] = (3, [[(2, 1), (1, 0), (0, 1), (0, 3), (0, 5), (0, 7), (1, 8), (2, 7)], [(0, 5), (1, 4)]]),
-        ['S'] = (3, [[(2, 1), (1, 0), (0, 1), (0, 3), (1, 4), (2, 5), (2, 7), (1, 8), (0, 7)]]),
+        ['M'] = (5, [[(0, 7), (0, 5), (0, 3), (0, 1), (1, 2), (2, 3), (3, 2), (4, 1), (4, 3), (4, 5), (4, 7)], [(2, 3), (2, 5)]]),
+        ['U'] = (3, [[(0, 1), (0, 3), (0, 5), (0, 7), (1, 8), (2, 7), (2, 5), (2, 3), (2, 1)]]),
+        ['X'] = (3, [[(0, 1), (0, 3), (1, 4), (2, 5), (2, 7)], [(2, 1), (2, 3), (1, 4), (0, 5), (0, 7)]]),
     };
 
     const int WireTextHalfRows = 9;

@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace Gate.Sim;
+namespace Mux.Sim;
 
 /// <summary>
 /// A packaged chip: a circuit built in the sandbox and saved as one part, with its input terminals as input pins

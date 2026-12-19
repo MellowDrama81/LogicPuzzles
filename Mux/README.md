@@ -1,4 +1,4 @@
-# GATE
+# MUX
 
 A logic puzzle game in C# (.NET 8), rendered with Vulkan through Silk.NET.
 
@@ -15,7 +15,7 @@ Each gate is drawn as a square: A and B on the left, W and X on top, Y and Z on 
 
 ## Build & run
 
-Requirements: .NET 8 SDK, and the Vulkan SDK (for `glslc`; found through `%VULKAN_SDK%` or on `PATH`). Run the commands below from this `Gate` folder.
+Requirements: .NET 8 SDK, and the Vulkan SDK (for `glslc`; found through `%VULKAN_SDK%` or on `PATH`). Run the commands below from this `Mux` folder.
 
 ```powershell
 dotnet run
@@ -25,10 +25,10 @@ Options:
 
 - `dotnet run -- --validate` turns on the Khronos validation layer and logs its messages to the console.
 - `dotnet run -- --selftest` checks a built-in reference solution for every level (its tests pass within par) and runs the board tests. It no longer lays the solutions out on a board: every board is infinite, so the board's size doesn't limit a solution.
-- **Saves from 3×3 gates:** gates used to be 3×3 with their pins on the corners. A save from then is converted the first time the game starts, after the old file is copied to `save.before-5x5-gates.json` beside it. Sandbox boards, named saves and blueprints are stretched: an extra column goes in on each side of every gate and an extra row above and below, which grows the gates to 5×5 and keeps every wire connected (`Src/LayoutConvert.cs` checks that the same pins share a net before and after). Puzzle boards have fixed sizes, so each puzzle's circuit is read from its old cells and laid out again on its new board by the route checker's router; one it can't lay out with exactly the same wiring is cleared. Solved status and best scores are kept either way. `dotnet run -- --convert-save` converts the save at `GATE_SAVE_PATH` the same way and tests each puzzle.
-- `dotnet run -- --routes [levelId] [attempts]` lays each reference solution out on its level's starting board (placing gates, painting wires, adding crossings), runs the tests on the result and draws the layout. It's slow when a level doesn't route, so it isn't part of `--selftest`; set `GATE_ROUTE_SIZE=WxH` to try another board size.
+- **Saves from 3×3 gates:** gates used to be 3×3 with their pins on the corners. A save from then is converted the first time the game starts, after the old file is copied to `save.before-5x5-gates.json` beside it. Sandbox boards, named saves and blueprints are stretched: an extra column goes in on each side of every gate and an extra row above and below, which grows the gates to 5×5 and keeps every wire connected (`Src/LayoutConvert.cs` checks that the same pins share a net before and after). Puzzle boards have fixed sizes, so each puzzle's circuit is read from its old cells and laid out again on its new board by the route checker's router; one it can't lay out with exactly the same wiring is cleared. Solved status and best scores are kept either way. `dotnet run -- --convert-save` converts the save at `MUX_SAVE_PATH` the same way and tests each puzzle.
+- `dotnet run -- --routes [levelId] [attempts]` lays each reference solution out on its level's starting board (placing gates, painting wires, adding crossings), runs the tests on the result and draws the layout. It's slow when a level doesn't route, so it isn't part of `--selftest`; set `MUX_ROUTE_SIZE=WxH` to try another board size.
 - `dotnet run -- --pars [levelId|all] [seconds]` searches for solutions with fewer gates than par (one driver per wire), to check that pars are right. Puzzles without memory are searched exhaustively over loop-free circuits by truth table; memory puzzles by simulating every circuit, when there are few enough. Each search stops after the time limit (default 120 s).
-- `dotnet run -- --seed-solutions <levelId>` writes the reference solutions into the save file. This is for development: set `GATE_SAVE_PATH` to a scratch file first so your own save isn't overwritten.
+- `dotnet run -- --seed-solutions <levelId>` writes the reference solutions into the save file. This is for development: set `MUX_SAVE_PATH` to a scratch file first so your own save isn't overwritten.
 
 ## Cell wiring (prototype, `tile-wiring` branch)
 
@@ -40,7 +40,7 @@ The board is a grid of cells, and the board starts empty. Every board, in puzzle
 
 `Src/Router.cs` (A* orthogonal routing) isn't used on this branch. It's kept for a future auto-route tool that paints cells for you.
 
-Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
+Progress and circuits are saved to `%LOCALAPPDATA%\MuxGame\save.json`; set `MUX_SAVE_PATH` to use another file. The game used to be called GATE: the first time MUX starts, a save in `%LOCALAPPDATA%\GateGame` is copied across (the old file is left in place).
 
 
 - **8-segment displays:** a display is a 7-segment digit plus a decimal point, a box `TileBoard.DispW` × `DispH` (17 × 13) cells. Its eight pins are all on its bottom edge, two cells apart, left to right A B C D E F G DP (A is the top bar, then clockwise B, C, D, E, F, and G across the middle), so every wire comes from one side and displays can stand side by side to make a number of several digits. In the sandbox, drag one from **ADD DISPLAY**, drag its box to move it, and right-click it or drop it on the palette to remove it; each lit segment shows the wire reaching its pin, and displays are saved by world cell. A puzzle with `Display = true` has exactly eight outputs (A..G, DP) that form a fixed display on the board, two cells in from its right edge and top (`TileBoard.PuzzleDisplays`): the outputs are its pins below it, and its box blocks the cells under it. Its segments are checked like any other outputs; when a test row is selected, segments that differ from it show red and the wanted digit is drawn beside the board. The **DIGIT DISPLAY** puzzle (show B1 B0 as 0-3) uses one.

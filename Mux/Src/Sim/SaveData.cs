@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Gate.Sim;
+namespace Mux.Sim;
 
 /// <summary>A ROM or screen placed by the player: its kind ("rom" or "screen"), size, box top-left world cell and a ROM's contents.</summary>
 public sealed class BlockDto
@@ -185,11 +185,32 @@ public sealed class SaveData
     public List<ChipDef> Chips { get; set; } = new();
     static readonly JsonSerializerOptions Options = new() { WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
-    /// <summary>%LOCALAPPDATA%\GateGame\save.json, or the path in GATE_SAVE_PATH if set.</summary>
+    /// <summary>%LOCALAPPDATA%\MuxGame\save.json, or the path in MUX_SAVE_PATH if set.</summary>
     public static string FilePath =>
-        Environment.GetEnvironmentVariable("GATE_SAVE_PATH") is { Length: > 0 } custom
+        Environment.GetEnvironmentVariable("MUX_SAVE_PATH") is { Length: > 0 } custom
             ? custom
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GateGame", "save.json");
+            : DefaultPath;
+
+    static readonly string DefaultPath =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MuxGame", "save.json");
+
+    /// <summary>
+    /// The game was called GATE and saved to %LOCALAPPDATA%\GateGame. The first time MUX runs, that save is copied
+    /// to MuxGame (the old file is left where it was).
+    /// </summary>
+    static SaveData()
+    {
+        try
+        {
+            string old = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GateGame", "save.json");
+            if (!File.Exists(DefaultPath) && File.Exists(old))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(DefaultPath)!);
+                File.Copy(old, DefaultPath);
+            }
+        }
+        catch { }
+    }
 
     public static SaveData Load()
     {

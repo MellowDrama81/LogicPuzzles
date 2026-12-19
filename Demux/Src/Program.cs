@@ -1,5 +1,5 @@
 using Gate.Rendering;
-using Gates;
+using Demux;
 using Silk.NET.Input;
 using Silk.NET.Maths;
 using Silk.NET.Windowing;
@@ -16,7 +16,7 @@ bool validation = args.Contains("--validate");
 
 var options = WindowOptions.DefaultVulkan;
 options.Size = new Vector2D<int>(1600, 920);
-options.Title = "GATES - logic on a hex board";
+options.Title = "DEMUX - logic on a hex board";
 
 using var window = Window.Create(options);
 VulkanRenderer? renderer = null;

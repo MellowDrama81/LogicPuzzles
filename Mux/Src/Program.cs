@@ -1,6 +1,6 @@
-using Gate;
+using Mux;
 using Gate.Rendering;
-using Gate.Sim;
+using Mux.Sim;
 using Silk.NET.Input;
 using Silk.NET.Maths;
 using Silk.NET.Windowing;
@@ -20,11 +20,11 @@ if (args.Contains("--convert-save"))
 if (args.Contains("--seed-solutions"))
     return SelfTest.SeedSolutions(args.SkipWhile(a => a != "--seed-solutions").Skip(1).FirstOrDefault());
 
-bool validation = args.Contains("--validate") || Environment.GetEnvironmentVariable("GATE_VULKAN_VALIDATION") == "1";
+bool validation = args.Contains("--validate") || Environment.GetEnvironmentVariable("MUX_VULKAN_VALIDATION") == "1";
 
 var options = WindowOptions.DefaultVulkan;
 options.Size = new Vector2D<int>(1600, 920);
-options.Title = "GATE - a logic puzzle";
+options.Title = "MUX - a logic puzzle";
 
 using var window = Window.Create(options);
 VulkanRenderer? renderer = null;
@@ -219,7 +219,7 @@ static partial class SelfTest
     }
 
     /// <summary>
-    /// Dev aid: writes every reference solution into the save file (set GATE_SAVE_PATH to keep your own save
+    /// Dev aid: writes every reference solution into the save file (set MUX_SAVE_PATH to keep your own save
     /// untouched), optionally opening on the given level id.
     /// </summary>
     public static int SeedSolutions(string? startLevel)
@@ -947,7 +947,7 @@ static partial class SelfTest
     }
 
     /// <summary>
-    /// Dev aid (--convert-save): converts the save at GATE_SAVE_PATH from 3x3 to 5x5 gates like the game does on
+    /// Dev aid (--convert-save): converts the save at MUX_SAVE_PATH from 3x3 to 5x5 gates like the game does on
     /// start, then lays out each puzzle's converted board and runs its tests.
     /// </summary>
     public static int ConvertSave()

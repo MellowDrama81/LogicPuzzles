@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text;
-using Gate;
-using Gate.Sim;
+using Mux;
+using Mux.Sim;
 
 /// <summary>
 /// Checks that every puzzle can be built on its own board: lays its reference solution out (gates placed, wires
@@ -22,9 +22,9 @@ static partial class SelfTest
             Router.Stuck.Clear();
             Router.LastStuck = null;
             var solution = Build(level, spec);
-            // GATE_ROUTE_SIZE=WxH tries another board size (for sizing levels)
+            // MUX_ROUTE_SIZE=WxH tries another board size (for sizing levels)
             int w = level.Width, h = level.Height;
-            if (Environment.GetEnvironmentVariable("GATE_ROUTE_SIZE")?.Split('x') is [var ws, var hs]) (w, h) = (int.Parse(ws), int.Parse(hs));
+            if (Environment.GetEnvironmentVariable("MUX_ROUTE_SIZE")?.Split('x') is [var ws, var hs]) (w, h) = (int.Parse(ws), int.Parse(hs));
             var result = Router.Solve(level, solution, attempts, w, h);
             if (result is null)
             {
@@ -124,7 +124,7 @@ static partial class SelfTest
                 {
                     Verifier.Run(c, level, out int failures);
                     ok = shorts == 0 && failures == 0 && c.UsedCount() <= level.Par;
-                    if (!ok && Environment.GetEnvironmentVariable("GATE_ROUTE_DEBUG") is not null)
+                    if (!ok && Environment.GetEnvironmentVariable("MUX_ROUTE_DEBUG") is not null)
                         Console.WriteLine($"DEBUG attempt {attempt}: routed, but shorts={shorts} failures={failures} used={c.UsedCount()}");
                 }
                 if (ok) return (t, attempt, r._cross.Count(x => x));
@@ -329,7 +329,7 @@ static partial class SelfTest
                 {
                     if (!Valid(src, k, -1))
                     {
-                        if (Environment.GetEnvironmentVariable("GATE_ROUTE_DEBUG") is not null)
+                        if (Environment.GetEnvironmentVariable("MUX_ROUTE_DEBUG") is not null)
                             Console.WriteLine($"DEBUG source of net {k} ({src % _w},{src / _w}) blocked: H={_netH[src]} V={_netV[src]} owner={_pinOwner[src]}");
                         NoteStuck(net, k, src);
                         return k;
@@ -570,7 +570,7 @@ static partial class SelfTest
             }
             if (goal < 0)
             {
-                if (Environment.GetEnvironmentVariable("GATE_ROUTE_DEBUG") is not null)
+                if (Environment.GetEnvironmentVariable("MUX_ROUTE_DEBUG") is not null)
                 {
                     int sx = sink % _w, sy = sink / _w, reached = 0;
                     for (int i = 0; i < n * 5; i++) if (dist[i] != int.MaxValue) reached++;

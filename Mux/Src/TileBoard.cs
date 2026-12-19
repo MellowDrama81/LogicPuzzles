@@ -1,7 +1,7 @@
 using System.Text;
-using Gate.Sim;
+using Mux.Sim;
 
-namespace Gate;
+namespace Mux;
 
 /// <summary>
 /// Cell-based wiring. The board is a grid of cells; the player places gates (5x5 blocks) on it. Each cell not

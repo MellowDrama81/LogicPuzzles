@@ -1,4 +1,4 @@
-namespace Gate.Sim;
+namespace Mux.Sim;
 
 public enum NodeKind : byte { None, LevelInput, Gate, Rom, Chip }
 

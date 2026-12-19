@@ -1,4 +1,4 @@
-namespace Gates;
+namespace Demux;
 
 /// <summary>A circuit as nets: each gate lists the net on each of its six pins (see <see cref="GatePins"/>).</summary>
 public sealed class Netlist

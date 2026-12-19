@@ -33,8 +33,8 @@ def line(d, pts, w, col):
 
 def dot(d, x, y, r, col): d.ellipse([x - r, y - r, x + r, y + r], fill=col)
 
-def gate(d, s, small):
-    """GATE: a square gate on a board of cells, a lit wire turning through it to the output."""
+def mux(d, s, small):
+    """MUX: a square gate on a board of cells, a lit wire turning through it to the output."""
     if not small:
         c = s / 8
         for i in range(1, 7):
@@ -57,8 +57,8 @@ def gate(d, s, small):
 def hexpts(cx, cy, r):
     return [(cx + r * math.cos(math.radians(60 * k)), cy + r * math.sin(math.radians(60 * k))) for k in range(6)]
 
-def gates(d, s, small):
-    """GATES: a hex gate on a hex board, with a lit wire running in and out of it."""
+def demux(d, s, small):
+    """DEMUX: a hex gate on a hex board, with a lit wire running in and out of it."""
     cx, cy = s / 2, s / 2
     if not small:
         hr = s * 0.13
@@ -116,7 +116,7 @@ def nor(d, s, small):
     """NOR: the same, with A and B off, so Q is on."""
     nand(d, s, small, (False, False, True))
 
-GAMES = {"Gate": gate, "Gates": gates, "Nand": nand, "Nor": nor}
+GAMES = {"Mux": mux, "Demux": demux, "Nand": nand, "Nor": nor}
 
 # how much bigger the picture is drawn than its tile at each size, so small icons keep their detail readable
 ZOOM = {16: 1.4, 20: 1.35, 24: 1.3, 32: 1.15, 40: 1.08}

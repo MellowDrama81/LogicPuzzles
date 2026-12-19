@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace Gates;
+namespace Demux;
 
 /// <summary>
 /// A cell of the flat-topped hex grid in axial coordinates (q, r).
