@@ -220,14 +220,21 @@ static partial class SelfTest
 
     /// <summary>
     /// Dev aid: writes every reference solution into the save file (set MUX_SAVE_PATH to keep your own save
-    /// untouched), optionally opening on the given level id.
+    /// untouched) and marks those levels solved, optionally opening on the given level id. That level's solution is also laid out on its board by
+    /// the router (gates placed, wires and crossings painted), as used for the README's screenshots.
     /// </summary>
     public static int SeedSolutions(string? startLevel)
     {
         var save = SaveData.Load();
         foreach (var level in Levels.All())
             if (Solutions.TryGetValue(level.Id, out var spec))
-                save.Circuits[level.Id] = CircuitDto.From(Build(level, spec));
+            {
+                var circuit = Build(level, spec);
+                var laid = level.Id == startLevel ? LayoutConvert.Relayout(level, circuit) : null;
+                if (level.Id == startLevel) Console.WriteLine(laid is null ? $"{level.Id}: the router found no layout" : $"{level.Id}: laid out on its board");
+                save.Circuits[level.Id] = laid ?? CircuitDto.From(circuit);
+                save.Best[level.Id] = circuit.Gates.Count(g => g.Drivers.Any(d => !d.IsNone) || g.Fixed.Any(f => f));   // solved, so every level is open
+            }
         if (startLevel is not null) save.LastLevel = startLevel;
         save.Write();
         Console.WriteLine($"Wrote reference solutions to {SaveData.FilePath}");

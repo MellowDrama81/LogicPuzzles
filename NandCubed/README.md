@@ -4,6 +4,20 @@ A fifth logic puzzle game, a cousin of NAND, on DEMUX's hex-grid circuit board, 
 
 The name is NAND³, said "Nand Cubed": a NAND of three bits, on signals of three bits. Wherever the game shows its name (title bar, title screen, icon), the 3 is a superscript, drawn smaller and raised after NAND, never as a plain "NAND3"; where only plain text fits (file and folder names, the save path), it's written NandCubed.
 
+## Screenshots
+
+![FULL ADDER](screenshots/full-adder.png)
+
+*FULL ADDER in 18 parts. Each wire shows the colour it carries; with all three inputs white, SUM and COUT are both white.*
+
+![OPPOSITE](screenshots/opposite.png)
+
+*OPPOSITE: yellow in, blue out. SPLIT separates the colour into its three channels, a NAND turns each one round, and MIX puts them back together.*
+
+![LATCH](screenshots/latch.png)
+
+*LATCH: SET and RESET in seven parts, after its tests have passed.*
+
 ## Signals
 
 A signal is three bits, one each for red, green and blue. A bit that is on lights its colour, so the eight signals are the eight colours of mixed light:
@@ -93,6 +107,7 @@ dotnet run
 - `dotnet run -- --pars [levelId|all] [seconds]` searches for the fewest parts a puzzle needs (120 seconds each by default). It covers only combinational puzzles with at most 64 table rows, and in practice settles those of about six parts or fewer; memory, clockwork and the bigger puzzles are skipped, so their pars come from the reference solutions alone.
 - `dotnet run -- --selftest` runs a reference solution for every level (within par, and memory levels with power-on settling both ways) and checks the parts, filters, links, crossings, rotation, clocks, blueprints, chips and saves on real boards.
 - `dotnet run -- --validate` turns on the Vulkan validation layer.
+- `dotnet run -- --showcase <levelId> <savePath> [seconds]` lays a level's reference solution out on its board (placing the parts and routing the wires, with crossings), checks it passes the tests, and writes it into a save file at `savePath` with that level solved and open. It tries random layouts until one works or the time runs out (default 60 s); big puzzles may not fit. `NANDCUBED_SHOWCASE_ROW` then opens the game straight on the board: a row number loads that test row's inputs, `test` runs the tests, and `test:5` runs them and then loads row 5. Both are for the screenshots above: point `NANDCUBED_SAVE_PATH` at the written file so your own save isn't touched.
 
 Progress is saved to `%LOCALAPPDATA%\NandCubedGame\save.json`; `NANDCUBED_SAVE_PATH` chooses another file.
 

@@ -8,6 +8,9 @@ ParentConsole.Attach();
 
 if (args.Contains("--selftest"))
     return SelfTest.Run();
+if (args.Contains("--showcase"))
+    return Showcase.Run(args.SkipWhile(a => a != "--showcase").Skip(1).FirstOrDefault(), args.SkipWhile(a => a != "--showcase").Skip(2).FirstOrDefault(),
+        int.TryParse(args.SkipWhile(a => a != "--showcase").Skip(3).FirstOrDefault(), out int showSecs) ? showSecs : 60);
 if (args.Contains("--pars"))
     return ParCheck.Run(args.SkipWhile(a => a != "--pars").Skip(1).FirstOrDefault(),
         int.TryParse(args.SkipWhile(a => a != "--pars").Skip(2).FirstOrDefault(), out int secs) ? secs : 120);
@@ -199,6 +202,9 @@ static class SelfTest
                    .. Xor("y1", "q1_s", "d.g"), .. Xor("x1", "y1", "c0"), .. Bit("q1", "x1", "i1", "gk", "gr"), .. N("c1", "y1_n", "x1_n"),
                    .. Xor("y2", "q2_s", "d.r"), .. Xor("x2", "y2", "c1"), .. Bit("q2", "x2", "i1", "gk", "gr"), "o mix q2_s q1_s q0_s", "o0=o"],
     };
+
+    /// <summary>A level's reference solution (for <see cref="Showcase"/>).</summary>
+    internal static string[] SolutionFor(string id) => Solutions[id];
 
     // ------------------------------------------------------------------ building blocks
 

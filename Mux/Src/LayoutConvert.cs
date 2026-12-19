@@ -265,7 +265,7 @@ public static class LayoutConvert
     }
 
     /// <summary>Lays a circuit out on the level's new board; null if the router can't reproduce its wiring.</summary>
-    static CircuitDto? Relayout(Level level, Circuit want)
+    internal static CircuitDto? Relayout(Level level, Circuit want)
     {
         bool anything = want.Gates.Any(g => g.Drivers.Any(d => !d.IsNone) || g.Fixed.Any(f => f)) || want.OutputDrivers.Any(d => !d.IsNone);
         if (!anything) return new CircuitDto { Cols = level.Cols, Rows = level.Rows }.Compact();

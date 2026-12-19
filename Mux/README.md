@@ -13,6 +13,20 @@ The board is a 2D grid of identical **gates**. Each gate has six inputs and one 
 
 Each gate is drawn as a square: A and B on the left, W and X on top, Y and Z on the bottom (each pin one cell in from a corner), and the output in the middle of the right side. Inside the square each input is labelled by its role: A and B (blue) are the select pins, and W, X, Y, Z (amber) are the data pins, each with the A B values that pick it (00, 01, 10, 11; left off when zoomed far out). A line inside the square shows which data pin is currently selected, ending in an arrow at the output. A and B choose which of W, X, Y, Z goes to the output. An unwired input is a hollow ring that holds a fixed value (grey = 0, green = 1); click it to toggle. Any input can be wired instead, including W..Z, so a single gate can work as a 4:1 multiplexer. Wire gates together to make each level's outputs match its truth table.
 
+## Screenshots
+
+![FULL ADDER](screenshots/full-adder.png)
+
+*FULL ADDER in three gates, on the test row A=1, B=1, CIN=1: lit wires carry a 1, and wires that pass over each other meet at crossings.*
+
+![TWO-BIT ADDER](screenshots/two-bit-adder.png)
+
+*TWO-BIT ADDER in five gates, after its 16 tests have passed.*
+
+![COUNTER](screenshots/counter.png)
+
+*COUNTER, a 2-bit counter that steps on each rising edge of CLK, in four gates, after its tests have passed.*
+
 ## Build & run
 
 Requirements: .NET 8 SDK, and the Vulkan SDK (for `glslc`; found through `%VULKAN_SDK%` or on `PATH`). Run the commands below from this `Mux` folder.
@@ -28,7 +42,8 @@ Options:
 - **Saves from 3×3 gates:** gates used to be 3×3 with their pins on the corners. A save from then is converted the first time the game starts, after the old file is copied to `save.before-5x5-gates.json` beside it. Sandbox boards, named saves and blueprints are stretched: an extra column goes in on each side of every gate and an extra row above and below, which grows the gates to 5×5 and keeps every wire connected (`Src/LayoutConvert.cs` checks that the same pins share a net before and after). Puzzle boards have fixed sizes, so each puzzle's circuit is read from its old cells and laid out again on its new board by the route checker's router; one it can't lay out with exactly the same wiring is cleared. Solved status and best scores are kept either way. `dotnet run -- --convert-save` converts the save at `MUX_SAVE_PATH` the same way and tests each puzzle.
 - `dotnet run -- --routes [levelId] [attempts]` lays each reference solution out on its level's starting board (placing gates, painting wires, adding crossings), runs the tests on the result and draws the layout. It's slow when a level doesn't route, so it isn't part of `--selftest`; set `MUX_ROUTE_SIZE=WxH` to try another board size.
 - `dotnet run -- --pars [levelId|all] [seconds]` searches for solutions with fewer gates than par (one driver per wire), to check that pars are right. Puzzles without memory are searched exhaustively over loop-free circuits by truth table; memory puzzles by simulating every circuit, when there are few enough. Each search stops after the time limit (default 120 s).
-- `dotnet run -- --seed-solutions <levelId>` writes the reference solutions into the save file. This is for development: set `MUX_SAVE_PATH` to a scratch file first so your own save isn't overwritten.
+- `dotnet run -- --seed-solutions <levelId>` writes the reference solutions into the save file and marks those levels solved; the named level's solution is laid out on its board by the router and opened next time. This is for development: set `MUX_SAVE_PATH` to a scratch file first so your own save isn't overwritten.
+- `MUX_SHOWCASE_ROW` (used for the screenshots above) opens the game straight on the board: a row number loads that test row's inputs, `test` runs the tests, and `test:5` runs them and then loads row 5.
 
 ## Cell wiring (prototype, `tile-wiring` branch)
 

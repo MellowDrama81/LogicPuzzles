@@ -2,6 +2,20 @@
 
 A second logic puzzle game, played on a hex-grid circuit board. C# (.NET 8), drawn with the same Vulkan renderer as MUX (`..\Shared`: `Rendering.props` links its code and shaders into this project, not copies).
 
+## Screenshots
+
+![FULL ADDER](screenshots/full-adder.png)
+
+*FULL ADDER in five gates, on the test row A=1, B=1, CIN=1. Lit wires carry a 1, and wires cross each other in the open hexes between gates.*
+
+![MULTIPLY](screenshots/multiply.png)
+
+*MULTIPLY: two 2-bit numbers multiplied in seven gates.*
+
+![COUNTER](screenshots/counter.png)
+
+*COUNTER, a 2-bit counter driven by CLK, in eight gates, after its tests have passed.*
+
 ## The gate
 
 Every gate is one hex with a pin on each of its six sides: two inputs and four outputs. Exactly one output is on at a time:
@@ -76,6 +90,7 @@ dotnet run
 - `dotnet run -- --pars [levelId|all] [seconds]` finds the fewest gates each puzzle needs, to check pars. Combinational puzzles with up to 6 inputs are searched exhaustively over loop-free circuits, one gate count at a time; memory and clock puzzles by simulating every circuit while there are few enough. Each search stops after the time limit (default 120 s). It prints the circuit it finds in the reference solutions' syntax.
 - `dotnet run -- --selftest` runs a reference solution for every level against its tests (within par), and checks hex coordinates, links, crossings, rotation, clocks, blueprints (copy, paste, turning) chips (packaging, turning, nesting, saving) and named sandbox saves (save, replace, load, delete) on real boards.
 - `dotnet run -- --validate` turns on the Vulkan validation layer.
+- `dotnet run -- --showcase <levelId> <savePath> [seconds]` lays a level's reference solution out on its board (placing the gates and routing the wires, with crossings), checks it passes the tests, and writes it into a save file at `savePath` with that level solved and open. It tries random layouts until one works or the time runs out (default 60 s); big puzzles may not fit. `DEMUX_SHOWCASE_ROW` then opens the game straight on the board: a row number loads that test row's inputs, `test` runs the tests, and `test:5` runs them and then loads row 5. Both are for the screenshots above: point `DEMUX_SAVE_PATH` at the written file so your own save isn't touched.
 
 Progress, boards, named sandbox saves, blueprints and chips are saved to `%LOCALAPPDATA%\DemuxGame\save.json`; set `DEMUX_SAVE_PATH` to use another file. The game used to be called GATES: the first time DEMUX starts, a save in `%LOCALAPPDATA%\GatesGame` is copied across (the old file is left in place).
 

@@ -12,6 +12,10 @@ Five logic puzzle games in C# (.NET 8), drawn with Vulkan (Silk.NET) and sharing
 | `Shared/` | The Vulkan renderer, 2D batch, bitmap font and shaders the games use. `Rendering.props` links them into each project, and gives each game its icon. |
 | `Shared/Icons/` | `make_icons.py` (needs Pillow) draws the games' icons into each game's `Icon/` folder: `icon.ico` for the .exe and raw RGBA images for the window. Run it again after changing the drawings; `--preview` also writes a preview sheet. |
 
+| MUX | DEMUX | NAND | NOR | NAND³ |
+|---|---|---|---|---|
+| [![MUX full adder](Mux/screenshots/full-adder.png)](Mux/README.md#screenshots) | [![DEMUX full adder](Demux/screenshots/full-adder.png)](Demux/README.md#screenshots) | [![NAND half adder](Nand/screenshots/half-adder.png)](Nand/README.md#screenshots) | [![NOR half adder](Nor/screenshots/half-adder.png)](Nor/README.md#screenshots) | [![NAND³ full adder](NandCubed/screenshots/full-adder.png)](NandCubed/README.md#screenshots) |
+
 Requirements: the .NET 8 SDK and the Vulkan SDK (for `glslc`).
 
 `dotnet build` here builds all five games (`Games.sln`). To play one, run `dotnet run` in its folder.

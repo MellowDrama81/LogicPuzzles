@@ -145,6 +145,20 @@ public sealed class Game
         int start = _save.Current == "sandbox" ? -1 : Math.Max(0, _levels.FindIndex(l => l.Id == _save.Current));
         if (_save.Current == "" || !Unlocked(start)) start = FirstUnsolved;
         LoadLevel(start);
+        // dev aid for the README's screenshots: DEMUX_SHOWCASE_ROW opens straight on the board. "test" runs the tests
+        // (twice: the second run skips to the end, so every row shows its result); a row number, alone or after
+        // "test:", then loads that row's inputs.
+        var showcase = Environment.GetEnvironmentVariable("DEMUX_SHOWCASE_ROW");
+        if (showcase is not null && _li >= 0)
+        {
+            _onMenu = false;
+            if (showcase.StartsWith("test")) { RunTests(); RunTests(); }
+            if (int.TryParse(showcase.Split(':')[^1], out int showRow) && showRow >= 0 && showRow < Level.Tests.Count)
+            {
+                _selRow = showRow;
+                _inputs = (bool[])Level.Tests[showRow].In.Clone();
+            }
+        }
     }
 
     // ------------------------------------------------------------------ level state

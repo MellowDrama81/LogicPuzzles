@@ -2,6 +2,16 @@
 
 A third logic puzzle game on a hex grid, a cousin of DEMUX with one gate and no wires. C# (.NET 8), drawn with the same Vulkan renderer (`..\Shared`: `Rendering.props` links its code and shaders into this project).
 
+## Screenshots
+
+![HALF ADDER](screenshots/half-adder.png)
+
+*HALF ADDER in five NANDs, the classic XOR plus a NOT for CARRY. The painted areas are the nets (green ones carry a 1); the two bridges each hop a signal over another one.*
+
+![FLIP-FLOP](screenshots/flip-flop.png)
+
+*FLIP-FLOP: nine NANDs that take D at the moment CLK turns on and keep it until the next rising edge.*
+
 ## The gate
 
 The only gate is a NAND: its output Q is off only when both inputs, A and B, are on. Its three pins sit on every other side of the hex, so each pair of pins has an empty side between them. Unrotated, A is on the N side, B on the SW side and Q on the SE side. Press R to turn a gate 60° (Shift+R goes the other way). A pin connects only to the hex in front of it; the three empty sides connect to nothing. An input pin that nothing reaches reads 0, so a gate with nothing on its inputs is a constant 1, and a gate with both inputs on one signal is a NOT. Each gate takes one simulation step, so outputs can loop back to inputs to make memory.
@@ -43,5 +53,6 @@ dotnet run
 - `dotnet run -- --pars [levelId|all] [seconds]` finds the fewest NANDs each puzzle needs: combinational puzzles with up to 6 inputs exhaustively by truth table; memory puzzles by simulating every circuit while there are few enough. Each search stops after the time limit (default 120 s).
 - `dotnet run -- --selftest` runs a reference solution for every level (within par) and checks the NAND table, pins and rotation, paint, shorts, bridges, clocks, hex maths, blueprints, chips and saves on real boards.
 - `dotnet run -- --validate` turns on the Vulkan validation layer.
+- `dotnet run -- --showcase <levelId> <savePath> [seconds]` lays a level's reference solution out on its board (placing the gates and painting the nets, with bridges where they cross), checks it passes the tests, and writes it into a save file at `savePath` with that level solved and open. It tries random layouts until one works or the time runs out (default 60 s); big puzzles may not fit. `NAND_SHOWCASE_ROW` then opens the game straight on the board: a row number loads that test row's inputs, `test` runs the tests, and `test:5` runs them and then loads row 5. Both are for the screenshots above: point `NAND_SAVE_PATH` at the written file so your own save isn't touched.
 
 Progress, boards, saves, blueprints and chips are saved to `%LOCALAPPDATA%\NandGame\save.json`; set `NAND_SAVE_PATH` to use another file.

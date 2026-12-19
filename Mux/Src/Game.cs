@@ -244,6 +244,19 @@ public sealed class Game
         if (start < 0) start = Math.Max(0, _levels.FindIndex(l => !_save.Best.ContainsKey(l.Id)));
         LoadLevel(start);
         _onMenu = true;
+        // dev aid for the README's screenshots: MUX_SHOWCASE_ROW opens straight on the board. "test" runs the tests
+        // (twice: the second run skips to the end, so every row shows its result); a row number, alone or after
+        // "test:", then loads that row's inputs.
+        var showcase = Environment.GetEnvironmentVariable("MUX_SHOWCASE_ROW");
+        if (showcase is not null)
+        {
+            _onMenu = false;
+            if (showcase.StartsWith("test")) { RunTests(); RunTests(); }
+            if (int.TryParse(showcase.Split(':')[^1], out int showRow) && showRow >= 0 && showRow < Level.Tests.Count)
+            {
+                SelectRow(showRow);
+            }
+        }
         if (_pendingToast is not null) { Toast(_pendingToast, Theme.Warn); _toastT = 8; }
     }
 
