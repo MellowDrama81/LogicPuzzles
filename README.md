@@ -15,3 +15,16 @@ Five logic puzzle games in C# (.NET 8), drawn with Vulkan (Silk.NET) and sharing
 Requirements: the .NET 8 SDK and the Vulkan SDK (for `glslc`).
 
 `dotnet build` here builds all five games (`Games.sln`). To play one, run `dotnet run` in its folder.
+
+## Installers
+
+```powershell
+powershell -ExecutionPolicy Bypass -File Installer\build-installers.ps1
+```
+
+This publishes each game in Release as a single self-contained `.exe`, so players don't need .NET installed. It then builds an `.msi` for each game into `Installer\out`, named like `Nand-1.0.0-Setup.msi`.
+
+- An installer installs for the current user only and needs no admin rights. It puts the game in `%LOCALAPPDATA%\Programs\<Game>` and adds a Start menu shortcut.
+- Uninstalling leaves saves alone.
+- Pass `-Version 1.1.0` for a new release, so it replaces the old one, or `-Games Nand,Nor` to build some games only.
+- WiX comes as a NuGet package (`WixToolset.Sdk`), so nothing else needs installing.

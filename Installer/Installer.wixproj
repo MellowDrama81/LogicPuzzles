@@ -1,0 +1,20 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+
+  <!--
+    Builds one game's .msi from Package.wxs. build-installers.ps1 publishes each game and builds this once per game:
+      dotnet build Installer.wixproj -c Release -p:Game=Nand -p:ProductName=NAND -p:UpgradeCode=... -p:ExePath=...
+    Each game gets its own intermediate folder, so builds for different games never share stale files.
+  -->
+
+  <PropertyGroup>
+    <Version Condition="'$(Version)' == ''">1.0.0</Version>
+    <OutputName>$(Game)-$(Version)-Setup</OutputName>
+    <OutputPath>$(MSBuildThisFileDirectory)out\</OutputPath>
+    <IntermediateOutputPath>$(MSBuildThisFileDirectory)obj\$(Game)\</IntermediateOutputPath>
+    <!-- ICE91 warns that a per-user folder isn't shared between users; this package only ever installs per user -->
+    <SuppressIces>ICE91</SuppressIces>
+    <IconPath>$(MSBuildThisFileDirectory)..\$(Game)\Icon\icon.ico</IconPath>
+    <DefineConstants>Game=$(Game);ProductName=$(ProductName);Version=$(Version);UpgradeCode=$(UpgradeCode);ExePath=$(ExePath);IconPath=$(IconPath);ExeGuid=$(ExeGuid);ShortcutGuid=$(ShortcutGuid)</DefineConstants>
+  </PropertyGroup>
+
+</Project>

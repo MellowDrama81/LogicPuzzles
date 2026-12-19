@@ -13,3 +13,6 @@ obj/
 # OS
 Thumbs.db
 .DS_Store
+
+# Installers built by Installer\build-installers.ps1
+Installer/out/
