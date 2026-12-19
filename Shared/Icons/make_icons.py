@@ -1,5 +1,5 @@
 """
-Draws the three games' icons and writes, for each game, <Game>/Icon/icon.ico (the .exe's icon, 16 to 256 pixels)
+Draws the four games' icons and writes, for each game, <Game>/Icon/icon.ico (the .exe's icon, 16 to 256 pixels)
 and icon-NN.rgba files (raw RGBA, NN pixels square) that the game embeds and gives its window at run time.
 
     python Shared/Icons/make_icons.py            # writes the icons
@@ -81,7 +81,7 @@ def gates(d, s, small):
     if not small:
         dot(d, cx - r * 0.45, cy - r * 0.45, s * 0.03, hexc(0x4A5570))
 
-def nand(d, s, small):
+def nand(d, s, small, lit=(True, False, True)):
     """NAND: a hex gate with pins on every other side, painted hexes on them instead of wires."""
     R = s * (0.2 if small else 0.15)
     D = math.sqrt(3) * R                      # from one hex's middle to its neighbour's
@@ -95,23 +95,28 @@ def nand(d, s, small):
                 y = cy + D * (r + q / 2)
                 if 0.08 * s < x < 0.92 * s and 0.08 * s < y < 0.92 * s:
                     d.polygon(hexpts(x, y, R * 0.92), fill=hexc(0x161B25))
-    # paint: A on (N), B off (SW), so Q is on (SE), and its paint runs on
+    # paint: for NAND, A on (N) and B off (SW), so Q is on (SE); its paint runs on
     a, b, q = nb(cx, cy, -90), nb(cx, cy, 150), nb(cx, cy, 30)
-    paint = [(a, on), (b, off), (q, on)] + ([] if small else [(nb(*a, -30), on), (nb(*q, 30), on), (nb(*b, 90), off)])
+    ca, cb, cq = (on if x else off for x in lit)
+    paint = [(a, ca), (b, cb), (q, cq)] + ([] if small else [(nb(*a, -30), ca), (nb(*q, 30), cq), (nb(*b, 90), cb)])
     for (x, y), col in paint:
         d.polygon(hexpts(x, y, R * 1.004), fill=col)
     gp = hexpts(cx, cy, R * 0.97)
     d.polygon(gp, fill=hexc(0x2A3245))
     d.line(gp + [gp[0]], fill=edge, width=max(1, round(s * (0.03 if small else 0.02))))
     w = s * (0.075 if small else 0.045)
-    for deg, lit in ((-90, True), (150, False), (30, True)):
+    for deg, lit in zip((-90, 150, 30), lit):
         px, py = cx + R * 0.87 * math.cos(math.radians(deg)), cy + R * 0.87 * math.sin(math.radians(deg))
         line(d, [(cx, cy), (px, py)], w, ON if lit else hexc(0x56627D))
         dot(d, px, py, w * 0.95, ON if lit else hexc(0x56627D))
     dot(d, cx, cy, w * 0.9, ON)
 
 
-GAMES = {"Gate": gate, "Gates": gates, "Nand": nand}
+def nor(d, s, small):
+    """NOR: the same, with A and B off, so Q is on."""
+    nand(d, s, small, (False, False, True))
+
+GAMES = {"Gate": gate, "Gates": gates, "Nand": nand, "Nor": nor}
 
 # how much bigger the picture is drawn than its tile at each size, so small icons keep their detail readable
 ZOOM = {16: 1.4, 20: 1.35, 24: 1.3, 32: 1.15, 40: 1.08}
