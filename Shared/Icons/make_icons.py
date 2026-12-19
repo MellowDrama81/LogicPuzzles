@@ -1,5 +1,5 @@
 """
-Draws the four games' icons and writes, for each game, <Game>/Icon/icon.ico (the .exe's icon, 16 to 256 pixels)
+Draws the five games' icons and writes, for each game, <Game>/Icon/icon.ico (the .exe's icon, 16 to 256 pixels)
 and icon-NN.rgba files (raw RGBA, NN pixels square) that the game embeds and gives its window at run time.
 
     python Shared/Icons/make_icons.py            # writes the icons
@@ -116,7 +116,43 @@ def nor(d, s, small):
     """NOR: the same, with A and B off, so Q is on."""
     nand(d, s, small, (False, False, True))
 
-GAMES = {"Mux": mux, "Demux": demux, "Nand": nand, "Nor": nor}
+def nandcubed(d, s, small):
+    """NAND³: a hex part on a hex board, with a red, a green and a blue wire coming in from below and a white one
+    leaving from the top, and (big icons only) a raised 3 of three small dots in the corner."""
+    cx, cy = s / 2, s * 0.5
+    if not small:
+        hr = s * 0.13
+        for col in range(-3, 4):
+            for row in range(-3, 4):
+                x = cx + col * 1.5 * hr
+                y = cy + (row + (0.5 if col % 2 else 0)) * math.sqrt(3) * hr
+                if 0.12 * s < x < 0.88 * s and 0.12 * s < y < 0.88 * s:
+                    d.polygon(hexpts(x, y, hr * 0.9), fill=hexc(0x161B25))
+    red, green, blue, white = hexc(0xF05252), hexc(0x4ADE80), hexc(0x5B8CFF), hexc(0xF1F5F9)
+    r = s * (0.25 if small else 0.22)
+    w = s * (0.1 if small else 0.065)
+    ap = r * math.sqrt(3) / 2                 # the hex's apothem: its middle to the middle of a side
+    def side(deg, k): return (cx + k * math.cos(math.radians(deg)), cy + k * math.sin(math.radians(deg)))
+    # wires: red from the SW side, green from S, blue from SE, white out of N
+    for deg, col in ((150, red), (90, green), (30, blue)):
+        line(d, [side(deg, ap * 0.9), side(deg, s * 0.44)], w, col)
+    line(d, [side(-90, ap * 0.9), side(-90, s * 0.4)], w, white)
+    hp = hexpts(cx, cy, r)
+    d.polygon(hp, fill=hexc(0x2A3245))
+    d.line(hp + [hp[0]], fill=hexc(0x56627D), width=max(1, round(s * (0.035 if small else 0.022))))
+    # inside: each colour's line to the middle, and white on to the output pin
+    for deg, col in ((150, red), (90, green), (30, blue)):
+        line(d, [(cx, cy), side(deg, ap * 0.62)], w * 0.7, col)
+        dot(d, *side(deg, ap * 0.62), w * 0.55, col)
+    line(d, [(cx, cy), side(-90, ap * 0.62)], w * 0.7, white)
+    dot(d, *side(-90, ap * 0.62), w * 0.55, white)
+    dot(d, cx, cy, w * 0.5, white)
+    if not small:
+        # the superscript 3: three dots, red, green and blue, stacked in the top right
+        for k, col in enumerate((red, green, blue)):
+            dot(d, s * 0.8, s * (0.19 + k * 0.075), s * 0.03, col)
+
+GAMES = {"Mux": mux, "Demux": demux, "Nand": nand, "Nor": nor, "NandCubed": nandcubed}
 
 # how much bigger the picture is drawn than its tile at each size, so small icons keep their detail readable
 ZOOM = {16: 1.4, 20: 1.35, 24: 1.3, 32: 1.15, 40: 1.08}
