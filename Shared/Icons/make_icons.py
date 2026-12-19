@@ -1,5 +1,5 @@
 """
-Draws the four games' icons and writes, for each game, <Game>/Icon/icon.ico (the .exe's icon, 16 to 256 pixels)
+Draws the three games' icons and writes, for each game, <Game>/Icon/icon.ico (the .exe's icon, 16 to 256 pixels)
 and icon-NN.rgba files (raw RGBA, NN pixels square) that the game embeds and gives its window at run time.
 
     python Shared/Icons/make_icons.py            # writes the icons
@@ -110,41 +110,8 @@ def nand(d, s, small):
         dot(d, px, py, w * 0.95, ON if lit else hexc(0x56627D))
     dot(d, cx, cy, w * 0.9, ON)
 
-def shade(c, k): return (min(255, round(c[0] * k)), min(255, round(c[1] * k)), min(255, round(c[2] * k)), c[3])
 
-def notcube(d, s, small):
-    """NOT: a NOT cube seen from above a corner, a lit wire going in and a dim one coming out, its arrow on top."""
-    cx, cy, e = s * 0.5, s * 0.53, s * (0.26 if small else 0.245)
-    # isometric corners: top face, then left and right faces
-    t = (cx, cy - e)
-    l, r, b = (cx - e * 0.87, cy - e * 0.5), (cx + e * 0.87, cy - e * 0.5), (cx, cy)
-    ld, rd, bd = (l[0], l[1] + e), (r[0], r[1] + e), (b[0], b[1] + e)
-    w = s * (0.1 if small else 0.06)
-    lit, off = hexc(0xFFC857), hexc(0x8C9CC8)
-    # wires: into the left face, out of the right face
-    line(d, [(s * 0.1, cy + e * 0.75), ((l[0] + b[0]) / 2, (ld[1] + b[1]) / 2 + e * 0.02)], w, lit)
-    line(d, [((r[0] + b[0]) / 2, (rd[1] + b[1]) / 2 + e * 0.02), (s * 0.9, cy + e * 0.75)], w, off)
-    body = hexc(0x9A3B52)
-    d.polygon([t, r, b, l], fill=shade(body, 1.45))
-    d.polygon([l, b, bd, ld], fill=shade(body, 1.0))
-    d.polygon([b, r, rd, bd], fill=shade(body, 0.7))
-    edge = hexc(0x1A0F14)
-    ew = max(1, round(s * (0.02 if small else 0.012)))
-    for p, q in [(t, r), (r, b), (b, l), (l, t), (b, bd), (l, ld), (r, rd), (ld, bd), (bd, rd)]:
-        d.line([p, q], fill=edge, width=ew)
-    # the arrow on top, from the input side to the output side
-    a0 = ((l[0] + t[0]) / 2 * 0.55 + b[0] * 0.45, (l[1] + t[1]) / 2 * 0.55 + b[1] * 0.45)
-    a1 = ((r[0] + b[0]) / 2 * 0.55 + t[0] * 0.45, (r[1] + b[1]) / 2 * 0.55 + t[1] * 0.45)
-    aw = s * (0.07 if small else 0.045)
-    d.line([a0, a1], fill=hexc(0xF3E9EC), width=round(aw))
-    ux, uy = a1[0] - a0[0], a1[1] - a0[1]
-    n = math.hypot(ux, uy); ux, uy = ux / n, uy / n
-    hl = s * (0.11 if small else 0.08)
-    tip = (a1[0] + ux * hl * 0.6, a1[1] + uy * hl * 0.6)
-    d.polygon([tip, (a1[0] - ux * hl * 0.4 - uy * hl * 0.7, a1[1] - uy * hl * 0.4 + ux * hl * 0.7 * 0.6),
-               (a1[0] - ux * hl * 0.4 + uy * hl * 0.7, a1[1] - uy * hl * 0.4 - ux * hl * 0.7 * 0.6)], fill=hexc(0xF3E9EC))
-
-GAMES = {"Gate": gate, "Gates": gates, "Nand": nand, "Not": notcube}
+GAMES = {"Gate": gate, "Gates": gates, "Nand": nand}
 
 # how much bigger the picture is drawn than its tile at each size, so small icons keep their detail readable
 ZOOM = {16: 1.4, 20: 1.35, 24: 1.3, 32: 1.15, 40: 1.08}
