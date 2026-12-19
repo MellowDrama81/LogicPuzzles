@@ -8,6 +8,9 @@ ParentConsole.Attach();
 
 if (args.Contains("--selftest"))
     return SelfTest.Run();
+if (args.Contains("--pars"))
+    return ParCheck.Run(args.SkipWhile(a => a != "--pars").Skip(1).FirstOrDefault(),
+        int.TryParse(args.SkipWhile(a => a != "--pars").Skip(2).FirstOrDefault(), out int secs) ? secs : 120);
 
 bool validation = args.Contains("--validate");
 
@@ -41,117 +44,160 @@ return 0;
 /// <summary>Checks a reference solution for every level, and that the board turns cells into the right nets.</summary>
 static class SelfTest
 {
-    // "gK A=x B=y" is gate K; "oN=x" ties output N to x. x is iN (an input), gK.00 .. gK.11 (a gate output),
-    // or several of those joined with + (a wired-OR net).
+    // "gK A=x B=y" is gate K; "oN=x" ties output N to x. x is iN (an input) or gK.00 .. gK.11 (a gate output). A net
+    // has one driver: there is no way to join two outputs, because on the board that would be a short circuit.
+    // The combinational ones were found by --pars, which searches every smaller circuit first, so they are minimal.
     static readonly Dictionary<string, string[]> Solutions = new()
     {
         ["wire"] = ["o0=i0"],
         ["not"] = ["g0 A=i0", "o0=g0.00"],
         ["and"] = ["g0 A=i0 B=i1", "o0=g0.11"],
         ["nor"] = ["g0 A=i0 B=i1", "o0=g0.00"],
-        ["or"] = ["g0 A=i0 B=i1", "o0=g0.01+g0.10+g0.11"],
-        ["xor"] = ["g0 A=i0 B=i1", "o0=g0.01+g0.10"],
-        ["nand"] = ["g0 A=i0 B=i1", "o0=g0.00+g0.01+g0.10"],
-        ["xnor"] = ["g0 A=i0 B=i1", "o0=g0.00+g0.11"],
+        ["or"] = ["g0 A=i0 B=i1", "g1 A=g0.00", "o0=g1.00"],
+        ["xor"] = ["g0 A=i0 B=i1", "g1 A=g0.00 B=g0.11", "o0=g1.00"],
+        ["nand"] = ["g0 A=i0 B=i1", "g1 A=g0.11", "o0=g1.00"],
+        ["xnor"] = ["g0 A=i0 B=i1", "g1 A=g0.01 B=g0.10", "o0=g1.00"],
 
         ["swap"] = ["o0=i1", "o1=i0"],
-        ["half"] = ["g0 A=i0 B=i1", "o0=g0.01+g0.10", "o1=g0.11"],
-        ["cmp1"] = ["g0 A=i0 B=i1", "o0=g0.01", "o1=g0.00+g0.11", "o2=g0.10"],
+        ["half"] = ["g0 A=i0 B=i1", "g1 A=g0.00 B=g0.11", "o0=g1.00", "o1=g0.11"],
+        ["cmp1"] = ["g0 A=i0 B=i1", "g1 A=g0.01 B=g0.10", "o0=g0.01", "o1=g1.00", "o2=g0.10"],
         ["decode"] = ["g0 A=i0 B=i1", "o0=g0.00", "o1=g0.10", "o2=g0.01", "o3=g0.11"],
         ["nots"] = ["g0 A=i0", "g1 A=i1", "o0=g0.00", "o1=g1.00"],
-        ["hsub"] = ["g0 A=i0 B=i1", "g1 A=i0 B=i1", "o0=g0.01+g0.10", "o1=g1.01"],
-        ["andor"] = ["g0 A=i0 B=i1", "g1 A=i0 B=i1", "o0=g0.11", "o1=g1.01+g1.10+g1.11"],
-        ["four"] = ["g0 A=i0 B=i1", "g1 A=i0 B=i1", "g2 A=i0 B=i1", "o0=g0.11", "o1=g1.01+g1.10+g1.11", "o2=g0.01+g0.10", "o3=g0.00+g2.01+g2.10"],
+        ["hsub"] = ["g0 A=i0 B=i1", "g1 A=g0.00 B=g0.11", "o0=g1.00", "o1=g0.01"],
+        ["andor"] = ["g0 A=i0 B=i1", "g1 A=g0.00", "o0=g0.11", "o1=g1.00"],
+        ["four"] = ["g0 A=i0 B=i1", "g1 A=g0.00", "g2 A=g0.11", "g3 A=g0.00 B=g0.11", "o0=g0.11", "o1=g1.00", "o2=g3.00", "o3=g2.00"],
 
-        ["and3"] = ["g0 A=i0 B=i1", "g1 A=g0.11 B=i2", "o0=g1.11"],
-        ["nor3"] = ["g0 A=i0 B=i1", "g1 A=g0.00 B=i2", "o0=g1.10"],
-        ["major"] = ["g0 A=i0 B=i1", "g1 A=g0.01+g0.10 B=i2", "o0=g0.11+g1.11"],
-        ["mux"] = ["g0 A=i0 B=i1", "g1 A=i0 B=i2", "o0=g0.01+g1.11"],
-        ["xor3"] = ["g0 A=i0 B=i1", "g1 A=g0.01+g0.10 B=i2", "o0=g1.01+g1.10"],
-        ["full"] = ["g0 A=i0 B=i1", "g1 A=g0.01+g0.10 B=i2", "o0=g1.01+g1.10", "o1=g0.11+g1.11"],
-        ["alike"] = ["g0 A=i0 B=i1", "g1 A=i0 B=i2", "g2 A=g0.00+g0.11 B=g1.00+g1.11", "o0=g2.11"],
-        ["onehot"] = ["g0 A=i0 B=i1", "g1 A=g0.00 B=i2+g0.11", "o0=g1.00+g1.11"],
+        ["and3"] = ["g0 A=i0 B=i1", "g1 A=i2 B=g0.11", "o0=g1.11"],
+        ["nor3"] = ["g0 A=i0 B=i1", "g1 A=i2 B=g0.00", "o0=g1.01"],
+        ["major"] = ["g0 A=i0 B=i1", "g1 A=i2 B=g0.11", "g2 A=g0.00 B=g1.00", "o0=g2.00"],
+        ["mux"] = ["g0 A=i0 B=i1", "g1 A=i2 B=g0.01", "g2 A=g0.00 B=g1.00", "o0=g2.00"],
+        ["xor3"] = ["g0 A=i0 B=i1", "g1 A=g0.00 B=g0.11", "g2 A=i2 B=g1.00", "g3 A=g2.00 B=g2.11", "o0=g3.00"],
+        ["full"] = ["g0 A=i0 B=i1", "g1 A=i2 B=g0.11", "g2 A=g0.00 B=g1.00", "g3 A=g1.11 B=g2.00", "g4 A=g2.11 B=g3.01", "o0=g4.00", "o1=g2.00"],
+        ["alike"] = ["g0 A=i0 B=i1", "g1 A=i2 B=g0.00", "g2 A=i2 B=g0.11", "g3 A=g1.00 B=g2.10", "o0=g3.00"],
+        ["onehot"] = ["g0 A=i0 B=i1", "g1 A=i2 B=g0.00", "g2 A=g0.11 B=g1.01", "g3 A=g1.10 B=g2.00", "o0=g3.01"],
 
-        ["and4"] = ["g0 A=i0 B=i1", "g1 A=i2 B=i3", "g2 A=g0.11 B=g1.11", "o0=g2.11"],
-        ["xor4"] = ["g0 A=i0 B=i1", "g1 A=i2 B=i3", "g2 A=g0.01+g0.10 B=g1.01+g1.10", "o0=g2.01+g2.10"],
-        ["eq2"] = ["g0 A=i0 B=i2", "g1 A=i1 B=i3", "g2 A=g0.00+g0.11 B=g1.00+g1.11", "o0=g2.11"],
-        ["gt2"] = ["g0 A=i0 B=i2", "g1 A=i1 B=i3", "g2 A=g0.00+g0.11 B=g1.10", "o0=g0.10+g2.11"],
-        ["inc3"] = ["g0 A=i1 B=i2", "g1 A=i0 B=g0.11", "g2 A=i2", "o0=g1.01+g1.10", "o1=g0.01+g0.10", "o2=g2.00"],
-        ["add2"] = ["g0 A=i1 B=i3", "g1 A=i0 B=i2", "g2 A=g1.01+g1.10 B=g0.11", "o0=g1.11+g2.11", "o1=g2.01+g2.10", "o2=g0.01+g0.10"],
-        ["count4"] = ["g0 A=i0 B=i1", "g1 A=i2 B=i3", "g2 A=g0.01+g0.10 B=g1.01+g1.10", "g3 A=g0.11 B=g1.11",
-                      "o0=g3.11", "o1=g3.01+g3.10+g2.11", "o2=g2.01+g2.10"],
-        ["mux4"] = ["g0 A=i0 B=i1", "g1 A=g0.00 B=i2", "g2 A=g0.01 B=i3", "g3 A=g0.10 B=i4", "g4 A=g0.11 B=i5", "o0=g1.11+g2.11+g3.11+g4.11"],
+        ["and4"] = ["g0 A=i0 B=i1", "g1 A=i2 B=g0.11", "g2 A=i3 B=g1.11", "o0=g2.11"],
+        ["xor4"] = ["g0 A=i0 B=i1", "g1 A=g0.00 B=g0.11", "g2 A=i2 B=i3", "g3 A=g2.00 B=g2.11", "g4 A=g1.00 B=g3.00", "g5 A=g4.00 B=g4.11", "o0=g5.00"],
+        ["eq2"] = ["g0 A=i0 B=i2", "g1 A=g0.00 B=g0.11", "g2 A=i1 B=i3", "g3 A=g1.00 B=g2.01", "g4 A=g2.10 B=g3.00", "o0=g4.01"],
+        ["gt2"] = ["g0 A=i1 B=i3", "g1 A=i0 B=i2", "g2 A=g0.10 B=g1.10", "g3 A=g1.01 B=g2.00", "o0=g3.00"],
+        // a half adder, then a FULL ADDER taking its carry
+        ["add2"] = ["g0 A=i1 B=i3", "g1 A=g0.00 B=g0.11", .. Full("ga", "i0", "i2", "g0.11"), "o0=ga2.00", "o1=ga4.00", "o2=g1.00"],
+        // a FULL ADDER on A B C, then two half adders: D onto its sum, and that carry onto its carry
+        ["count4"] = [.. Full("ga", "i0", "i1", "i2"), "g0 A=ga4.00 B=i3", "g1 A=g0.00 B=g0.11", "g2 A=ga2.00 B=g0.11", "g3 A=g2.00 B=g2.11",
+                      "o0=g2.11", "o1=g3.00", "o2=g1.00"],
+        // three SELECTORs: S0 picks from each pair, S1 between the two
+        ["mux4"] = [.. Mux("ga", "i1", "i2", "i3"), .. Mux("gb", "i1", "i4", "i5"), .. Mux("gc", "i0", "ga2.00", "gb2.00"), "o0=gc2.00"],
+        ["inc3"] = ["g0 A=i2", "g1 A=i1 B=i2", "g2 A=i0 B=g1.11", "g3 A=g2.00 B=g2.11", "g4 A=g1.00 B=g1.11", "o0=g3.00", "o1=g4.00", "o2=g0.00"],
 
-        ["sticky"] = ["g0 A=i0 B=g0.01+g0.10+g0.11", "o0=g0.01"],
-        ["latch"] = ["g0 A=i1 B=i0", "g1 A=i1 B=g0.01+g1.01", "o0=g0.01+g1.01"],
-        ["hold"] = ["g0 A=i1 B=i0", "g1 A=i1 B=g0.11+g1.01", "o0=g0.11"],
-        ["rw"] = ["g0 A=i1 B=i0", "g1 A=i1 B=g0.11+g1.01", "g2 A=i2 B=g0.11", "o0=g2.11"],
-        ["reg2"] = ["g0 A=i2 B=i0", "g1 A=i2 B=g0.11+g1.01", "g2 A=i2 B=i1", "g3 A=i2 B=g2.11+g3.01", "o0=g0.11", "o1=g2.11"],
-        ["order"] = ["g0 A=i0 B=g0.01+g0.10+g0.11", "g1 A=g0.01 B=i1", "g2 A=g1.11 B=g2.01+g2.10+g2.11", "o0=g2.01"],
-        ["dff"] = [.. Dff("g0", "g1", "g2", "g3", "i0", "i1"), "o0=g2.11"],
-        ["toggle"] = [.. Toggle("g0", "g1", "g2", "i0"), "o0=g0.01"],
-
-        ["neg3"] = ["g0 A=i1 B=i2", "g1 A=i0 B=g0.00", "o0=g1.00+g1.11", "o1=g0.01+g0.10", "o2=i2"],
-        ["fsub"] = ["g0 A=i0 B=i1", "g1 A=g0.00+g0.11 B=i2", "g2 A=g0.00 B=i2", "o0=g1.00+g1.11", "o1=g0.01+g2.11"],
-        ["cmp2"] = ["g0 A=i0 B=i2", "g1 A=i1 B=i3", "g2 A=g0.00+g0.11 B=g1.01+g1.10", "g3 A=g2.11 B=i3",
-                    "o0=g0.01+g3.11", "o1=g2.10", "o2=g0.10+g3.10"],
-        ["sub2"] = ["g0 A=i1 B=i3", "g1 A=i1 B=i3", "g2 A=i0 B=i2", "g3 A=g2.00+g2.11 B=g1.01", "g4 A=g2.00 B=g1.01",
-                    "o0=g3.00+g3.11", "o1=g0.01+g0.10", "o2=g2.01+g4.11"],
-        ["add3"] = ["g0 A=i2 B=i5", "g1 A=i1 B=i4", "g2 A=g1.01+g1.10 B=g0.11", "g3 A=i0 B=i3", "g4 A=g3.01+g3.10 B=g1.11+g2.11",
-                    "o0=g3.11+g4.11", "o1=g4.01+g4.10", "o2=g2.01+g2.10", "o3=g0.01+g0.10"],
-        ["prime"] = ["g0 A=i0 B=i1", "g1 A=i2 B=i3", "g2 A=g1.11 B=g0.11", "g3 A=g1.10 B=g0.00", "g4 A=g1.01 B=i1", "o0=g2.10+g3.11+g4.11"],
-        ["max2"] = ["g0 A=i0 B=i2", "g1 A=i1 B=i3", "g2 A=g1.10 B=g0.01", "g3 A=g1.01 B=g0.10", "g4 A=i0 B=i2",
-                    "o0=g4.01+g4.10+g4.11", "o1=g1.11+g2.10+g3.10"],
-        ["mul2"] = ["g0 A=i1 B=i3", "g1 A=i0 B=i3", "g2 A=i1 B=i2", "g3 A=g1.11 B=g2.11", "g4 A=i0 B=i2", "g5 A=g4.11 B=g3.11",
-                    "o0=g5.11", "o1=g5.01+g5.10", "o2=g3.01+g3.10", "o3=g0.11"],
-
-        ["pstream"] = ["g0 A=g3.11 B=i0", .. Dff("g1", "g2", "g3", "g4", "g0.01+g0.10", "i1"), "o0=g3.11"],
-        ["count2"] = [.. Toggle("g0", "g1", "g2", "i0"), .. FallToggle("g3", "g4", "g5", "g0.01"), "o0=g3.11", "o1=g0.01"],
-        ["down2"] = [.. Toggle("g0", "g1", "g2", "i0"), .. Toggle("g3", "g4", "g5", "g0.01"), "o0=g3.01", "o1=g0.01"],
-        ["snap"] = [.. Dff("g0", "g1", "g2", "g3", "i0", "i2"), .. Dff("g4", "g5", "g6", "g7", "i1", "i2"), "o0=g2.11", "o1=g6.11"],
-        ["shift2"] = [.. Dff("g0", "g1", "g2", "g3", "i0", "i1"), .. Dff("g4", "g5", "g6", "g7", "g2.11", "i1"), "o0=g2.11", "o1=g6.11"],
-        ["pause"] = ["g0 A=g3.11 B=i0", .. Dff("g1", "g2", "g3", "g4", "g0.01+g0.10", "i1"), .. FallToggle("g5", "g6", "g7", "g3.11"),
-                     "o0=g5.11", "o1=g3.11"],
-        ["twice"] = [.. Dff("g0", "g1", "g2", "g3", "i0", "i1"), .. Dff("g4", "g5", "g6", "g7", "g2.11", "i1"), "g8 A=g2.11 B=g6.11", "o0=g8.11"],
-        ["count3"] = [.. Toggle("g0", "g1", "g2", "i0"), .. FallToggle("g3", "g4", "g5", "g0.01"), .. FallToggle("g6", "g7", "g8", "g3.11"),
-                      "o0=g6.11", "o1=g3.11", "o2=g0.01"],
-
-        ["decode8"] = ["g0 A=i1 B=i2", "g1 A=g0.00 B=i0", "g2 A=g0.01 B=i0", "g3 A=g0.10 B=i0", "g4 A=g0.11 B=i0",
-                       "o0=g1.10", "o1=g2.10", "o2=g3.10", "o3=g4.10", "o4=g1.11", "o5=g2.11", "o6=g3.11", "o7=g4.11"],
-        ["addsub"] = ["g0 A=i2 B=i0", "g1 A=i4 B=g0.01+g0.10", "g2 A=i2 B=i4", "g3 A=i1 B=i3", "g4 A=g3.01+g3.10 B=g1.11",
-                      "o0=g4.01+g4.10", "o1=g2.01+g2.10"],
-        ["eq4"] = ["g0 A=i0 B=i4", "g1 A=i1 B=i5", "g2 A=i2 B=i6", "g3 A=i3 B=i7", "g4 A=g0.00+g0.11 B=g1.00+g1.11",
-                   "g5 A=g2.00+g2.11 B=g3.00+g3.11", "g6 A=g4.11 B=g5.11", "o0=g6.11"],
-        ["add4"] = ["g0 A=i3 B=i7", "g1 A=i2 B=i6", "g2 A=g1.01+g1.10 B=g0.11", "g3 A=i1 B=i5", "g4 A=g3.01+g3.10 B=g1.11+g2.11",
-                    "g5 A=i0 B=i4", "g6 A=g5.01+g5.10 B=g3.11+g4.11",
-                    "o0=g5.11+g6.11", "o1=g6.01+g6.10", "o2=g4.01+g4.10", "o3=g2.01+g2.10", "o4=g0.01+g0.10"],
-        ["gray"] = [.. Toggle("g0", "g1", "g2", "i0"), .. FallToggle("g3", "g4", "g5", "g0.01"), "g6 A=g3.11 B=g0.01", "o0=g3.11", "o1=g6.01+g6.10"],
-        ["mux8"] = ["g0 A=i1 B=i2", "g1 A=g0.00 B=i0", "g2 A=g0.01 B=i0", "g3 A=g0.10 B=i0", "g4 A=g0.11 B=i0",
-                    "g5 A=g1.10 B=i3", "g6 A=g2.10 B=i4", "g7 A=g3.10 B=i5", "g8 A=g4.10 B=i6",
-                    "g9 A=g1.11 B=i7", "g10 A=g2.11 B=i8", "g11 A=g3.11 B=i9", "g12 A=g4.11 B=i10",
-                    "o0=g5.11+g6.11+g7.11+g8.11+g9.11+g10.11+g11.11+g12.11"],
-        ["count4b"] = [.. Toggle("g0", "g1", "g2", "i0"), .. FallToggle("g3", "g4", "g5", "g0.01"), .. FallToggle("g6", "g7", "g8", "g3.11"),
-                       .. FallToggle("g9", "g10", "g11", "g6.11"), "o0=g9.11", "o1=g6.11", "o2=g3.11", "o3=g0.01"],
-        ["acc2"] = ["g0 A=g5.11 B=i1", "g1 A=g9.11 B=i0", "g2 A=g1.01+g1.10 B=g0.11",
-                    .. Dff("g3", "g4", "g5", "g6", "g0.01+g0.10", "i2"), .. Dff("g7", "g8", "g9", "g10", "g2.01+g2.10", "i2"), "o0=g9.11", "o1=g5.11"],
+        // memory: the smallest circuits, found by --pars
+        ["sticky"] = ["g0", "g1 A=i0 B=g2.10", "g2 A=g0.00 B=g1.00", "o0=g2.10"],
+        ["latch"] = ["g0 A=i0 B=g1.01", "g1 A=g0.00 B=g2.00", "g2 A=i1", "o0=g1.01"],
+        ["hold"] = [.. Latch("g0", "g1", "g2", "i0", "i1"), "o0=g2.00"],
+        ["rw"] = ["g0 A=i0", "g1 A=i1 B=g2.10", "g2 A=g0.00 B=g1.00", "g3 A=i2 B=g1.01", "o0=g3.10"],
+        // HOLD's latch can slip when D and EN change in the same step, as they do here; this one decodes EN and D first
+        ["reg2"] = [.. SrLatch("ga", "i0", "i2"), .. SrLatch("gb", "i1", "i2"), "o0=ga2.01", "o1=gb2.01"],
+        ["order"] = ["g0 A=i0 B=g1.00", "g1 A=g0.00 B=g2.01", "g2 A=i1 B=g3.00", "g3 A=g1.10 B=g2.00", "o0=g3.00"],
+        ["dff"] = [.. Dff("g", "i0", "i1"), "o0=gf.00"],
+        ["toggle"] = [.. Toggle("g", "i0"), "o0=gb.00"],
+        // arithmetic
+        ["neg3"] = ["g0 A=i1 B=i2", "g1 A=i0 B=g0.00", "g2 A=g1.01 B=g1.10", "g3 A=g0.00 B=g0.11", "o0=g2.00", "o1=g3.00", "o2=i2"],
+        ["fsub"] = ["g0 A=i0 B=i1", "g1 A=i2 B=g0.01", "g2 A=g0.10 B=g1.00", "g3 A=g1.11 B=g2.01", "g4 A=g2.10 B=g3.00", "o0=g4.01", "o1=g2.00"],
+        ["cmp2"] = ["g0 A=i1 B=i3", "g1 A=i0 B=i2", "g2 A=g0.01 B=g1.01", "g3 A=g0.10 B=g1.10", "g4 A=g1.01 B=g3.00", "g5 A=g2.00 B=g4.00",
+                    "o0=g5.00", "o1=g5.10", "o2=g4.00"],
+        ["prime"] = ["g0 A=i0 B=i1", "g1 A=i2 B=g0.01", "g2 A=i1 B=g1.10", "g3 A=i3 B=g2.11", "g4 A=g0.00 B=g3.10", "g5 A=g2.00 B=g4.00", "o0=g5.00"],
+        ["max2"] = ["g0 A=i0 B=i2", "g1 A=g0.00", "g2 A=i1 B=g0.01", "g3 A=i1 B=g0.10", "g4 A=i3 B=g2.10", "g5 A=g3.01 B=g4.00", "o0=g1.00", "o1=g5.00"],
+        // a half subtractor, then a FULL SUBTRACTOR taking its borrow
+        ["sub2"] = ["g0 A=i1 B=i3", "g1 A=g0.00 B=g0.11", "g2 A=i0 B=i2", "g3 A=g0.01 B=g2.01", "g4 A=g2.10 B=g3.00", "g5 A=g3.11 B=g4.01",
+                    "g6 A=g4.10 B=g5.00", "o0=g6.01", "o1=g1.00", "o2=g4.00"],
+        ["add3"] = ["g0 A=i2 B=i5", "g1 A=g0.00 B=g0.11", .. Full("ga", "i1", "i4", "g0.11"), .. Full("gb", "i0", "i3", "ga2.00"),
+                    "o0=gb2.00", "o1=gb4.00", "o2=ga4.00", "o3=g1.00"],
+        // P0 = A0 B0, P1 = A1 B0 XOR A0 B1, and the last gate splits A1 B1 by A0 B0 into P2 and P3
+        ["mul2"] = ["g0 A=i1 B=i3", "g1 A=i0 B=i2", "g2 A=i0 B=i3", "g3 A=i1 B=i2", "g4 A=g2.11 B=g3.11", "g5 A=g4.00 B=g4.11",
+                    "g6 A=g1.11 B=g0.11", "o0=g6.11", "o1=g6.10", "o2=g5.00", "o3=g0.11"],
+        // clockwork: Q flips when a toggle's clock turns on; a counter's next bit flips when the one before turns off
+        ["pstream"] = ["g0 A=i0 B=i1", .. Toggle("gt", "g0.11"), "o0=gtb.00"],
+        ["count2"] = [.. Toggle("gt", "i0"), .. FallToggle("gu", "gtb.00"), "o0=gub.00", "o1=gtb.00"],
+        ["down2"] = [.. Toggle("gt", "i0"), .. Toggle("gu", "gtb.00"), "o0=gub.00", "o1=gtb.00"],
+        ["snap"] = [.. Dff("ga", "i0", "i2"), .. Dff("gb", "i1", "i2"), "o0=gaf.00", "o1=gbf.00"],
+        ["shift2"] = [.. Dff("ga", "i0", "i1"), .. Dff("gb", "gaf.00", "i1"), "o0=gaf.00", "o1=gbf.00"],
+        ["pause"] = ["g0 A=i0 B=i1", .. Toggle("gt", "g0.11"), .. FallToggle("gu", "gtb.00"), "o0=gub.00", "o1=gtb.00"],
+        // the second flip-flop takes "D now and D last time"
+        ["twice"] = [.. Dff("ga", "i0", "i1"), "g0 A=i0 B=gaf.00", .. Dff("gb", "g0.11", "i1"), "o0=gbf.00"],
+        ["count3"] = [.. Toggle("gt", "i0"), .. FallToggle("gu", "gtb.00"), .. FallToggle("gv", "gub.00"), "o0=gvb.00", "o1=gub.00", "o2=gtb.00"],
+        ["decode8"] = ["g0 A=i0 B=i1", "g1 A=i2 B=g0.00", "g2 A=i0 B=g1.00", "g3 A=g0.11 B=g1.10", "g4 A=g0.10 B=g3.01",
+                       "o0=g1.01", "o1=g1.11", "o2=g2.01", "o3=g4.01", "o4=g4.10", "o5=g4.11", "o6=g3.10", "o7=g3.11"],
+        // R0 = A0 XOR B0; R1 = A1 XOR B1 XOR c, where c (carry or borrow) = B0 AND (A0 XOR SUB)
+        ["addsub"] = ["g0 A=i2 B=i4", "g1 A=g0.00 B=g0.11", "g2 A=i2 B=i0", "g3 A=g2.00 B=i4", "g4 A=g3.01 B=g2.11",
+                      "g5 A=i1 B=i3", "g6 A=g5.00 B=g5.11", "g7 A=g4.10 B=g6.00", "g8 A=g7.00 B=g7.11", "o0=g8.00", "o1=g1.00"],
+        // two FOUR-WAY SELECTORs, and a SELECTOR between them
+        ["mux8"] = [.. Mux("ga", "i2", "i3", "i4"), .. Mux("gb", "i2", "i5", "i6"), .. Mux("gc", "i1", "ga2.00", "gb2.00"),
+                    .. Mux("gd", "i2", "i7", "i8"), .. Mux("ge", "i2", "i9", "i10"), .. Mux("gf", "i1", "gd2.00", "ge2.00"),
+                    .. Mux("gg", "i0", "gc2.00", "gf2.00"), "o0=gg2.00"],
+        // machines: the inputs are too many for --pars to search, so these are built from the smaller solutions
+        // EQUAL's two halves (each bit pair is equal when its gate's 01 and 10 are both off), then AND
+        ["eq4"] = ["g0 A=i0 B=i4", "g1 A=g0.01 B=g0.10", "g2 A=i1 B=i5", "g3 A=g2.01 B=g2.10", "g4 A=g1.00 B=g3.00",
+                   "g5 A=i2 B=i6", "g6 A=g5.01 B=g5.10", "g7 A=i3 B=i7", "g8 A=g7.01 B=g7.10", "g9 A=g6.00 B=g8.00",
+                   "g10 A=g4.11 B=g9.11", "o0=g10.11"],
+        // a half adder, then three FULL ADDERs, each taking the carry from the one before
+        ["add4"] = ["g0 A=i3 B=i7", "g1 A=g0.00 B=g0.11", .. Full("ga", "i2", "i6", "g0.11"), .. Full("gb", "i1", "i5", "ga2.00"),
+                    .. Full("gc", "i0", "i4", "gb2.00"), "o0=gc2.00", "o1=gc4.00", "o2=gb4.00", "o3=ga4.00", "o4=g1.00"],
+        // COUNTER, with G0 = Q1 XOR Q0
+        ["gray"] = [.. Toggle("gt", "i0"), .. FallToggle("gu", "gtb.00"), "g0 A=gub.00 B=gtb.00", "g1 A=g0.00 B=g0.11", "o0=gub.00", "o1=g1.00"],
+        ["count4b"] = [.. Toggle("gt", "i0"), .. FallToggle("gu", "gtb.00"), .. FallToggle("gv", "gub.00"), .. FallToggle("gw", "gvb.00"),
+                       "o0=gwb.00", "o1=gvb.00", "o2=gub.00", "o3=gtb.00"],
+        // Q0 flips when CLK turns on while D0 is on; Q1 is a flip-flop taking Q1 XOR D1 XOR (Q0 AND D0), the carry
+        ["acc2"] = ["g0 A=i1 B=i2", .. Toggle("gt", "g0.11"), "g1 A=gtb.00 B=i1",
+                    "g2 A=gdf.00 B=i0", "g3 A=g2.00 B=g2.11", "g4 A=g1.11 B=g3.00", "g5 A=g4.00 B=g4.11",
+                    .. SrLatchLow("gm", "g5.00", "i2"), .. Latch("gdd", "gde", "gdf", "gm2.01", "i2"),
+                    "o0=gdf.00", "o1=gtb.00"],
     };
 
-    // Building blocks for the clocked levels. Q is the net of each block's first output named below.
+    // Building blocks for the memory and clocked levels, each found by --pars as the smallest circuit for its level.
+
+    /// <summary>FULL ADDER: the sum of a, b and c on p4.00, and the carry on p2.00.</summary>
+    static string[] Full(string p, string a, string b, string c) =>
+        [$"{p}0 A={a} B={b}", $"{p}1 A={c} B={p}0.11", $"{p}2 A={p}0.00 B={p}1.00", $"{p}3 A={p}1.11 B={p}2.00", $"{p}4 A={p}2.11 B={p}3.01"];
+
+    /// <summary>SELECTOR: s picks d0 (off) or d1 (on), on p2.00.</summary>
+    static string[] Mux(string p, string sel, string d0, string d1) =>
+        [$"{p}0 A={sel} B={d0}", $"{p}1 A={d1} B={p}0.01", $"{p}2 A={p}0.00 B={p}1.00"];
+
+    /// <summary>HOLD: a latch whose Q (on z.00) copies D while EN is on and keeps its value while EN is off.</summary>
+    static string[] Latch(string x, string y, string z, string d, string en) =>
+        [$"{x} A={d} B={y}.01", $"{y} A={en} B={z}.00", $"{z} A={x}.00 B={y}.00"];
+
+    /// <summary><see cref="Latch"/> open while EN is off instead: y's outputs for EN on are used in place of those for EN off.</summary>
+    static string[] LatchLow(string x, string y, string z, string d, string en) =>
+        [$"{x} A={d} B={y}.11", $"{y} A={en} B={z}.00", $"{z} A={x}.00 B={y}.10"];
 
     /// <summary>
-    /// A D flip-flop on four gates: Q (on q.11) takes D when CLK turns on. m and mh are a latch open while CLK is off
-    /// (the master, on m.01), q and qh one open while it's on (the slave).
+    /// A latch whose Q (on p2.01) copies D while EN is on: p0 decodes EN and D into "set" (p0.11) and "reset"
+    /// (p0.10), which drive LATCH's circuit. It holds even when D and EN change in the same step.
     /// </summary>
-    static string[] Dff(string m, string mh, string q, string qh, string d, string clk) =>
-        [$"{m} A={clk} B={d}", $"{mh} A={clk} B={m}.01+{mh}.11", $"{q} A={clk} B={m}.01", $"{qh} A={clk} B={q}.11+{qh}.01"];
+    static string[] SrLatch(string p, string d, string en) =>
+        [$"{p}0 A={en} B={d}", $"{p}1 A={p}0.11 B={p}2.01", $"{p}2 A={p}1.00 B={p}3.00", $"{p}3 A={p}0.10"];
 
-    /// <summary>Q (on a.01) flips when CLK turns on: a holds Q and feeds "not Q" to a latch (b, c) open while CLK is off.</summary>
-    static string[] Toggle(string a, string b, string c, string clk) =>
-        [$"{a} A={clk} B={a}.01+{c}.11", $"{b} A={clk} B={a}.00+{b}.11", $"{c} A={clk} B={a}.00"];
+    /// <summary><see cref="SrLatch"/> open while EN is off: set is p0.01, reset p0.00.</summary>
+    static string[] SrLatchLow(string p, string d, string en) =>
+        [$"{p}0 A={en} B={d}", $"{p}1 A={p}0.01 B={p}2.01", $"{p}2 A={p}1.00 B={p}3.00", $"{p}3 A={p}0.00"];
 
-    /// <summary>Q (on a.11) flips when CLK turns off: <see cref="Toggle"/> with the clock's halves swapped.</summary>
-    static string[] FallToggle(string a, string b, string c, string clk) =>
-        [$"{a} A={clk} B={a}.11+{c}.01", $"{b} A={clk} B={a}.10+{b}.01", $"{c} A={clk} B={a}.10"];
+    /// <summary>
+    /// A D flip-flop: Q (on the last name's .00) takes D when CLK turns on. A latch open while CLK is off (the
+    /// master) feeds one open while it's on (the slave).
+    /// </summary>
+    static string[] Dff(string p, string d, string clk) =>
+        [.. LatchLow(p + "a", p + "b", p + "c", d, clk), .. Latch(p + "d", p + "e", p + "f", p + "c.00", clk)];
+
+    /// <summary>TOGGLE: Q (on b.00) flips each time CLK turns on.</summary>
+    static string[] Toggle(string p, string clk) =>
+        [$"{p}a A={clk} B={p}b.00", $"{p}b A={p}a.00 B={p}c.01", $"{p}c A={p}a.01 B={p}d.00", $"{p}d A={p}a.00 B={p}c.00"];
+
+    /// <summary>
+    /// Q (on b.00) flips each time CLK turns off: <see cref="Toggle"/> with a's outputs for CLK on used in place of
+    /// those for CLK off.
+    /// </summary>
+    static string[] FallToggle(string p, string clk) =>
+        [$"{p}a A={clk} B={p}b.00", $"{p}b A={p}a.10 B={p}c.01", $"{p}c A={p}a.11 B={p}d.00", $"{p}d A={p}a.10 B={p}c.00"];
 
     public static int Run()
     {
@@ -186,7 +232,7 @@ static class SelfTest
         return failed == 0 ? 0 : 1;
     }
 
-    static Netlist Build(Level level, string[] spec)
+    internal static Netlist Build(Level level, string[] spec)
     {
         var parent = new Dictionary<string, string>();
         string Find(string x)
@@ -194,12 +240,9 @@ static class SelfTest
             if (!parent.TryGetValue(x, out var p)) { parent[x] = x; return x; }
             return p == x ? x : parent[x] = Find(p);
         }
-        string Join(string expr)
-        {
-            var parts = expr.Split('+');
-            foreach (var p in parts.Skip(1)) parent[Find(p)] = Find(parts[0]);
-            return parts[0];
-        }
+        // one name per pin: a net has a single driver, so there's nothing to join
+        static string Join(string expr) =>
+            expr.Contains('+') ? throw new ArgumentException($"{expr}: two drivers on one net would be a short circuit") : expr;
 
         var gates = new List<string[]>();        // node names on pins A, B, 00, 01, 10, 11
         var outputs = new string?[level.Outputs.Length];
@@ -296,7 +339,9 @@ static class SelfTest
 
             b.Cells[x] = b.Cells[x] with { Kind = CellKind.Wire };
             o = Run(b, 2, 2, true, false);
-            failed += Check("a wire joins all its links", o[0] && o[1]);
+            var joined = b.Compile(2, 2).Netlist;
+            failed += Check("a wire joins all its links: two inputs on it are a short circuit, which reads 0",
+                !o[0] && !o[1] && joined.Shorts() == 1 && joined.InputNets[0] == joined.InputNets[1]);
 
             b.Remove(x.Neighbor(4));
             o = Run(b, 2, 2, true, false);
@@ -387,8 +432,8 @@ static class SelfTest
         return b;
     }
 
-    /// <summary>A half adder on one gate: O0 = A xor B (the 01 and 10 outputs joined), O1 = A and B.</summary>
-    static Board HalfAdderBoard()
+    /// <summary>One gate with two of its outputs on terminals: O0 = B and not A (01), O1 = A and B (11).</summary>
+    static Board SplitBoard()
     {
         var b = new Board(0, 0, infinite: true);
         var g = new Hex(0, 0);
@@ -396,10 +441,8 @@ static class SelfTest
         b.Cells[g.Neighbor(3)] = new Cell(CellKind.In, Index: 0);
         b.Cells[g.Neighbor(2)] = new Cell(CellKind.In, Index: 1);
         b.Cells[g.Neighbor(5)] = new Cell(CellKind.Out, Index: 0);
-        b.Cells[g.Neighbor(0)] = new Cell(CellKind.Wire);
         b.Cells[g.Neighbor(1)] = new Cell(CellKind.Out, Index: 1);
-        foreach (int s in new[] { 3, 2, 5, 0, 1 }) Link(b, g, g.Neighbor(s));
-        Link(b, g.Neighbor(0), g.Neighbor(5));
+        foreach (int s in new[] { 3, 2, 5, 1 }) Link(b, g, g.Neighbor(s));
         return b;
     }
 
@@ -457,7 +500,7 @@ static class SelfTest
     static string Name(Cell c) => (c.Kind == CellKind.In ? "I" : "O") + c.Index;
 
     static readonly Func<bool[], bool[]> Not = x => [!x[0]];
-    static readonly Func<bool[], bool[]> Half = x => [x[0] ^ x[1], x[0] && x[1]];
+    static readonly Func<bool[], bool[]> Split = x => [!x[0] && x[1], x[0] && x[1]];
     static readonly Func<bool[], bool[]> And3 = x => [x[0] && x[1] && x[2]];
 
     static int BlueprintTests()
@@ -507,7 +550,7 @@ static class SelfTest
             bool fits = bp.FitAt(lvl, at, sandbox: false) == Blueprint.Fit.Fits;
             bp.PasteInto(lvl, at, sandbox: false);
             bool gateOnly = lvl.Cells.Count == 1 && lvl.Cells.Values.Single() is { Kind: CellKind.Gate, Links: 0 };
-            var (def, _) = Blueprint.Package(HalfAdderBoard(), HalfAdderBoard().Cells.Keys, Name);
+            var (def, _) = Blueprint.Package(SplitBoard(), SplitBoard().Cells.Keys, Name);
             var withChip = Blueprint.Capture(ChipBoard(def!, 0, out _), ChipBoard(def!, 0, out _).Cells.Keys)!;
             failed += Check("in a level, a paste leaves out terminals and can't hold chips",
                 fits && gateOnly && withChip.FitAt(lvl, at, sandbox: false) == Blueprint.Fit.Blocked);
@@ -538,13 +581,13 @@ static class SelfTest
     static int ChipTests()
     {
         int failed = 0;
-        failed += Check("the half adder and AND3 boards work", Table(HalfAdderBoard(), 2, 2, Half) && Table(And3Board(), 3, 1, And3));
+        failed += Check("the split and AND3 boards work", Table(SplitBoard(), 2, 2, Split) && Table(And3Board(), 3, 1, And3));
 
-        var (half, err) = Blueprint.Package(HalfAdderBoard(), HalfAdderBoard().Cells.Keys, Name);
+        var (half, err) = Blueprint.Package(SplitBoard(), SplitBoard().Cells.Keys, Name);
         failed += Check("a selection with terminals packages into a chip",
             half is not null && err is null && half.Inputs.SequenceEqual(["I0", "I1"]) && half.Outputs.SequenceEqual(["O0", "O1"]) && half.GateCount == 1);
         if (half is null) return failed + 1;
-        half.Name = "HALF";
+        half.Name = "SPLIT";
 
         var noOut = new Board(0, 0, infinite: true);
         noOut.Cells[new Hex(0, 0)] = new Cell(CellKind.Gate);
@@ -556,7 +599,7 @@ static class SelfTest
             {
                 var b = ChipBoard(half, r, out bool a);
                 apart &= a;
-                ok &= Table(b, 2, 2, Half);
+                ok &= Table(b, 2, 2, Split);
             }
             failed += Check("a one-hex chip works like its circuit, turned any way", ok && apart && ChipLayout.Parts(half) == 1);
         }
@@ -596,7 +639,7 @@ static class SelfTest
         {
             var b = ChipBoard(half, 1, out _);
             (nested, _) = Blueprint.Package(b, b.Cells.Keys, Name);
-            failed += Check("a chip of a chip works", nested is not null && nested.GateCount == 1 && Table(ChipBoard(nested, 3, out _), 2, 2, Half));
+            failed += Check("a chip of a chip works", nested is not null && nested.GateCount == 1 && Table(ChipBoard(nested, 3, out _), 2, 2, Split));
         }
 
         // a blueprint of a placed chip pastes a working chip
@@ -642,8 +685,8 @@ static class SelfTest
             back.LoadInto(back.For("sandbox"), b);
             var bp = back.LoadBlueprint(back.Blueprints.Single());
             failed += Check("chips survive saving and loading",
-                back.ChipMenu.Select(d => d.Name).SequenceEqual(["HALF"]) && b.ChipCount == 1 && Table(b, 2, 2, Half)
-                && bp.ChipCount == 1 && Table(Pasted(bp), 2, 2, Half));
+                back.ChipMenu.Select(d => d.Name).SequenceEqual(["SPLIT"]) && b.ChipCount == 1 && Table(b, 2, 2, Split)
+                && bp.ChipCount == 1 && Table(Pasted(bp), 2, 2, Split));
             failed += Check("unused chip definitions aren't kept", back.ChipDefs.Count == 2 && back.Def(unused.Id) is null && back.Def(and3.Id) is null);
             failed += Check("replacing a chip by name keeps one menu entry", !back.AddChip(new ChipDef { Name = "X" }) && back.AddChip(new ChipDef { Name = "X" }) && back.ChipMenu.Count == 2);
         }
@@ -654,8 +697,8 @@ static class SelfTest
     static int SandboxSaveTests()
     {
         int failed = 0;
-        var (half, _) = Blueprint.Package(HalfAdderBoard(), HalfAdderBoard().Cells.Keys, Name);
-        half!.Name = "HALF";
+        var (half, _) = Blueprint.Package(SplitBoard(), SplitBoard().Cells.Keys, Name);
+        half!.Name = "SPLIT";
 
         // a sandbox board with a chip, a clock, a gate, wires and terminals
         var b = ChipBoard(half, 3, out _);
@@ -685,7 +728,7 @@ static class SelfTest
             loaded.Get(kv.Key) is { } c && c.Kind == kv.Value.Kind && c.Rot == kv.Value.Rot && c.Index == kv.Value.Index
             && c.Links == kv.Value.Links && c.Chip?.Id == kv.Value.Chip?.Id);
         failed += Check("a named save keeps every cell, clocks and chips included",
-            same && entry.Saved == when && entry.ChipCount == 1 && back.ChipDefs.Count == 1 && Table(loaded, 2, 2, Half));
+            same && entry.Saved == when && entry.ChipCount == 1 && back.ChipDefs.Count == 1 && Table(loaded, 2, 2, Split));
         var parts = loaded.Cells.Values.Where(c => c.Kind == CellKind.Chip).Select(c => c.Chip).Distinct().Count();
         failed += Check("a loaded chip's parts share one definition", parts == 1);
 

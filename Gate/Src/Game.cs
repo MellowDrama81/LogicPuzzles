@@ -56,7 +56,7 @@ static class Theme
 public sealed class Game
 {
     const float TopH = 60, SideW = 400, BottomH = 32, TermW = 104, PaletteH = 58;
-    static readonly int[] Speeds = { 4, 15, 60, 1000 };
+    static readonly int[] Speeds = { 1, 4, 15, 60, 250, 1000 };
     static readonly string[] PinNames = { "A", "B", "W", "X", "Y", "Z" };
     static readonly string[] PinWhere = { "left, upper", "left, lower", "top left", "top right", "bottom left", "bottom right" };
     static readonly string[] PinRole =
@@ -95,9 +95,18 @@ public sealed class Game
     bool _seqReset;                                  // reset the circuit before every row instead of keeping state
     (bool[] Out, bool Stable)[]? _seqOut;            // what each output showed on each row in the last run
     float _scroll;
+    int _scrollToRow = -1;      // a test row to bring into view when the table is next drawn
 
     bool _paused;
-    int _speed = 2;
+    int _speed = 3;
+
+    // test playback: RUN TESTS plays the rows on the board one simulation step at a time, at the chosen speed
+    int _playRow = -1;          // the row being played, -1 when the tests aren't running
+    int _playSteps;             // steps taken on that row so far
+    bool _playJudged;           // the row has settled and its result is showing
+    double _playHold;           // seconds left showing the result before the next row
+    int _playFailures;
+    bool Playing => _playRow >= 0;
     double _simAcc;
     long _steps;
 
@@ -106,6 +115,10 @@ public sealed class Game
     RectF _board, _side;
     float _t, _gx, _gy, _pr, _termH;   // tile size (px), board origin, pin radius, terminal height
     TileBoard _tiles = null!;
+    // short circuits (two or more drivers on one wire): drivers too many, summed over the shorted wires. An edit
+    // that raises it is undone. A save from when such wires carried an OR can still hold some; they show red.
+    int _shorts, _shortsAtEdit;
+    bool _editOpen;         // an undo step was pushed for an edit that hasn't been checked for shorts yet
 
     Vector2 _mouse, _pressPos;
     bool _leftDown, _painting, _rightDown, _erasedAny;
@@ -293,7 +306,9 @@ public sealed class Game
         Recompile();
         _c.ResetState();
         _undo.Clear();
+        _editOpen = false;
         _results = new RowResult[lv.Tests.Count];
+        _playRow = -1;
         _solvedNow = false;
         _selectedRow = -1;
         _scroll = 0;
@@ -403,6 +418,7 @@ public sealed class Game
     /// <summary>The mouse presses button i: its input is 1 until <see cref="ReleaseButton"/>.</summary>
     void HoldButton(int i)
     {
+        StopTests();
         _held = i;
         _c.Inputs[i] = true;
         _selectedRow = -1;
@@ -420,6 +436,12 @@ public sealed class Game
     {
         for (int k = 0; k < n; k++)
         {
+            if (Playing)
+            {
+                if (_playJudged) { if (_paused) NextTestRow(); break; }   // STEP while paused on a result: on to the next row
+                PlayStep();
+                continue;
+            }
             for (int i = 0; i < _clock.Count && i < _c.Inputs.Length; i++)
                 if (_clock[i] > 0) _c.Inputs[i] = ClockRate.On(_clock[i] - 1, _steps);
             _c.Step();
@@ -462,31 +484,51 @@ public sealed class Game
     }
 
     /// <summary>Re-derives the circuit's wiring from the tiles.</summary>
-    void Recompile() => _tiles.Compile(_c);
+    void Recompile() => _shorts = _tiles.Compile(_c);
 
     void Changed()
     {
         Recompile();
+        if (_editOpen && !_painting) RefuseShorts();
         ContentChanged();
+    }
+
+    /// <summary>
+    /// Checks the edit since the last undo step: if it put a second driver on a wire (a short circuit), the board
+    /// goes back to how it was before it.
+    /// </summary>
+    void RefuseShorts()
+    {
+        _editOpen = false;
+        if (_shorts <= _shortsAtEdit || _undo.Count == 0) return;
+        Restore(_undo.Pop());
+        Toast("Short circuit: that would put two outputs on one wire. Use a crossing to pass a wire over another.", Theme.Warn);
     }
 
     /// <summary>Something changed that doesn't touch the wiring (a ROM's contents): forget test results.</summary>
     void ContentChanged()
     {
+        StopTests();
         _version++;
         Array.Clear(_results);
         _seqOut = null;
         _solvedNow = false;
     }
 
-    void PushUndo()
+    void PushUndo() => PushUndo(Snapshot());
+
+    /// <summary>Pushes the board as it was before an edit; the next <see cref="Changed"/> checks the edit for shorts.</summary>
+    void PushUndo(CircuitDto before)
     {
-        _undo.Push(Snapshot());
+        _undo.Push(before);
+        _editOpen = true;
+        _shortsAtEdit = _shorts;
     }
 
     void Undo()
     {
         if (_undo.Count == 0) { Toast("Nothing to undo", Theme.Dim2); return; }
+        _editOpen = false;
         Restore(_undo.Pop());
         Changed();
     }
@@ -502,16 +544,88 @@ public sealed class Game
 
     void ResetSim()
     {
+        StopTests();
         _c.ResetState();
         _steps = 0;
     }
 
+    /// <summary>
+    /// Starts playing the tests on the board: each row's inputs go on, the circuit steps at the chosen speed until it
+    /// settles, and the row is marked before the next one starts. Pressed again while playing, it skips to the end.
+    /// </summary>
     void RunTests()
     {
         var lv = Level;
         if (_inSandbox) { RunSequence(); return; }
         if (lv.Tests.Count == 0) return;
-        _results = Verifier.Run(_c, lv, out int failures);
+        if (Playing) { SkipTests(); return; }
+        _results = new RowResult[lv.Tests.Count];
+        _solvedNow = false;
+        _playFailures = 0;
+        ReleaseButton();
+        _c.ResetState();
+        _steps = 0;
+        _simAcc = 0;
+        BeginTestRow(0);
+    }
+
+    /// <summary>Like <see cref="Verifier.Run"/>, row by row: combinational levels reset before each row.</summary>
+    void BeginTestRow(int r)
+    {
+        var row = Level.Tests[r];
+        _playRow = r;
+        _playSteps = 0;
+        _playJudged = false;
+        _selectedRow = r;
+        _scrollToRow = r;
+        if (!Level.Sequential) _c.ResetState();
+        Array.Copy(row.In, _c.Inputs, row.In.Length);
+    }
+
+    /// <summary>One step of the row being played; marks the row once nothing changes (or it never settles).</summary>
+    void PlayStep()
+    {
+        bool changed = _c.Step();
+        _steps++;
+        _playSteps++;
+        if (changed && _playSteps < Verifier.MaxSettleSteps) return;
+        var res = changed ? RowResult.Unstable : Verifier.Judge(_c, Level.Tests[_playRow]);
+        _results[_playRow] = res;
+        if (res != RowResult.Pass) _playFailures++;
+        _playJudged = true;
+        // long enough to see the result at slow speeds; at full speed the rows go by a frame each
+        _playHold = Math.Min(3.0 / Speeds[_speed], 0.6);
+    }
+
+    void NextTestRow()
+    {
+        if (_playRow + 1 < Level.Tests.Count) BeginTestRow(_playRow + 1);
+        else
+        {
+            _playRow = -1;
+            ReportTests(_playFailures);
+        }
+    }
+
+    /// <summary>Finishes the tests at once, on a copy of the circuit; the board keeps the state it has.</summary>
+    void SkipTests()
+    {
+        _playRow = -1;
+        _results = Verifier.Run(_c, Level, out int failures);
+        ReportTests(failures);
+    }
+
+    /// <summary>Stops playing the tests, as when the board changes or an input is set by hand.</summary>
+    void StopTests()
+    {
+        if (!Playing) return;
+        _playRow = -1;
+        Array.Clear(_results);
+    }
+
+    void ReportTests(int failures)
+    {
+        var lv = Level;
         if (failures == 0)
         {
             int used = _c.UsedCount();
@@ -523,12 +637,15 @@ public sealed class Game
         }
         else
         {
-            Toast($"{failures} of {lv.Tests.Count} tests failed", Theme.Fail);
+            Toast(_shorts > 0
+                ? $"{failures} of {lv.Tests.Count} tests failed - fix the short circuit{(_shorts == 1 ? "" : "s")} (red wires)"
+                : $"{failures} of {lv.Tests.Count} tests failed", Theme.Fail);
         }
     }
 
     void SelectRow(int row)
     {
+        StopTests();
         _selectedRow = row;
         if (_inSandbox)
         {
@@ -697,6 +814,12 @@ public sealed class Game
         if (_onMenu) return;
         if (_tiles.Infinite) UpdateCamera(dt);
         if (_paused) return;
+        if (Playing && _playJudged)
+        {
+            _playHold -= dt;
+            if (_playHold <= 0) NextTestRow();
+            return;
+        }
         _simAcc += dt * Speeds[_speed];
         int n = (int)Math.Min(_simAcc, 5000);
         _simAcc -= n;
@@ -947,7 +1070,7 @@ public sealed class Game
         if (!ok) { Toast("No room for it at that size: its box and pins would hit something", Theme.Warn); return; }
         var before = Snapshot();
         if (!_tiles.ResizeBlock(b, lw, lh, _c.Inputs.Length, _c.OutputDrivers.Length)) return;
-        _undo.Push(before);
+        PushUndo(before);
         Changed();
     }
 
@@ -1099,7 +1222,7 @@ public sealed class Game
     int MatchingRow()
     {
         var lv = Level;
-        if (lv.Sequential || _inSandbox) return _selectedRow;
+        if (Playing || lv.Sequential || _inSandbox) return _selectedRow;
         for (int r = 0; r < lv.Tests.Count; r++)
             if (lv.Tests[r].In.AsSpan().SequenceEqual(_c.Inputs)) return r;
         return -1;
@@ -1760,7 +1883,7 @@ public sealed class Game
             Toast("No room to grow it there: its box and pins would hit something", Theme.Warn);
             return;
         }
-        _undo.Push(before);
+        PushUndo(before);
         Changed();
     }
 
@@ -1795,6 +1918,7 @@ public sealed class Game
     {
         if (_painting && _undo.Count > 0)
         {
+            _editOpen = false;
             Restore(_undo.Pop());
             Changed();
         }
@@ -1815,7 +1939,7 @@ public sealed class Game
             if (_rightDown)
             {
                 _rightDown = false;
-                if (!_erasedAny && _undo.Count > 0) _undo.Pop();
+                if (!_erasedAny && _undo.Count > 0) { _undo.Pop(); _editOpen = false; }
             }
             return;
         }
@@ -1842,6 +1966,7 @@ public sealed class Game
         if (_painting)
         {
             _painting = false;
+            Changed();   // the stroke is checked for shorts as a whole, so it can pass over a wire on its way
             return;
         }
         if (_gateDragging)
@@ -1883,11 +2008,13 @@ public sealed class Game
         else if (_pressTerm is { Out: false } clock && ClockOf(clock.I) >= 0) CycleClock(clock.I);
         else if (_press.Kind == PinKind.LevelIn)
         {
+            StopTests();
             _c.Inputs[_press.Index] = !_c.Inputs[_press.Index];
             _selectedRow = -1;
         }
         else if (_pressTerm is { Out: false } input)
         {
+            StopTests();
             _c.Inputs[input.I] = !_c.Inputs[input.I];
             _selectedRow = -1;
         }
@@ -1993,6 +2120,7 @@ public sealed class Game
             case Key.S when _paused && !ctrl: StepSim(1); break;
             case Key.R when !ctrl: ResetSim(); break;
             case Key.Home when _tiles.Infinite: RecenterCamera(); break;
+            case Key.Escape when Playing: StopTests(); Toast("Tests stopped", Theme.Dim2); break;
             case Key.Escape:
                 if (_painting) CancelPaint(); else if (_resizing >= 0) _resizing = -1; else if (_gateDragging || _termDragging || _dispDragging || _blockDragging || _chipDragging) _gateDragging = _termDragging = _dispDragging = _blockDragging = _chipDragging = _leftDown = false;
                 else if (_showChips && _confirmDeleteChip is not null) _confirmDeleteChip = null;
@@ -2024,6 +2152,8 @@ public sealed class Game
             case Key.Number2: _speed = 1; break;
             case Key.Number3: _speed = 2; break;
             case Key.Number4: _speed = 3; break;
+            case Key.Number5: _speed = 4; break;
+            case Key.Number6: _speed = 5; break;
         }
     }
 
@@ -2597,6 +2727,7 @@ public sealed class Game
 
     Color4 NetColor(TileBoard.NetInfo? n) =>
         n is null || n.DriverCount == 0 ? Theme.WireOff
+        : n.Short ? Theme.Fail
         : Signal(_c.Value(n.Source));
 
     void DrawCell(int x, int y, float gap)
@@ -2844,7 +2975,11 @@ public sealed class Game
             _b.Text(par, x + w - Batch2D.TextWidth(par, 2), y, 2, used <= lv.Par ? Theme.Pass : Theme.Warn);
         }
         y += 20;
-
+        if (_shorts > 0)
+        {
+            _b.Text("SHORT CIRCUIT (red wires)", x, y, 2, Theme.Fail);
+            y += 20;
+        }
         if (_save.Best.TryGetValue(lv.Id, out int best))
         {
             _b.Text($"BEST: {best}", x, y, 2, Theme.Pass);
@@ -2858,8 +2993,14 @@ public sealed class Game
             return;
         }
 
-        Button(new RectF(x, y, w, 38), "RUN TESTS  (T)", RunTests, primary: true);
-        y += 48;
+        Button(new RectF(x, y, w, 38), Playing ? "SKIP TO THE END  (T)" : "RUN TESTS  (T)", RunTests, primary: !Playing);
+        y += 46;
+        // the speed the tests (and the board) step at
+        Button(new RectF(x, y, 34, 26), "-", () => _speed = Math.Max(0, _speed - 1), enabled: _speed > 0, scale: 1.5f);
+        Button(new RectF(x + w - 34, y, 34, 26), "+", () => _speed = Math.Min(Speeds.Length - 1, _speed + 1), enabled: _speed < Speeds.Length - 1, scale: 1.5f);
+        string spd = $"SPEED {Speeds[_speed]} STEPS/S" + (_paused ? " (PAUSED)" : "");
+        _b.Text(spd, x + (w - Batch2D.TextWidth(spd, 1.5f)) / 2, y + 9, 1.5f, _paused ? Theme.Warn : Theme.Dim2);
+        y += 36;
 
         int pass = 0, fail = 0;
         foreach (var r in _results)
@@ -2867,7 +3008,9 @@ public sealed class Game
             if (r == RowResult.Pass) pass++;
             else if (r != RowResult.Pending) fail++;
         }
-        if (pass + fail == 0)
+        if (Playing)
+            _b.Text($"TESTING ROW {_playRow + 1} OF {lv.Tests.Count}" + (fail > 0 ? $", {fail} FAILED" : ""), x, y, 2, fail > 0 ? Theme.Fail : Theme.Accent);
+        else if (pass + fail == 0)
             _b.Text("Not tested yet", x, y, 2, Theme.Dim);
         else if (fail == 0)
             _b.Text($"ALL {pass} TESTS PASS!", x, y, 2, Theme.Pass);
@@ -2933,6 +3076,12 @@ public sealed class Game
         int n = lv.Tests.Count;
         int visible = Math.Max(1, (int)((h - rowH - 22) / rowH));
         int maxScroll = Math.Max(0, n - visible);
+        if (_scrollToRow >= 0)
+        {
+            if (_scrollToRow < _scroll) _scroll = _scrollToRow;
+            else if (_scrollToRow >= _scroll + visible) _scroll = _scrollToRow - visible + 1;
+            _scrollToRow = -1;
+        }
         _scroll = Math.Clamp(_scroll, 0, maxScroll);
         int first = (int)_scroll;
         int last = Math.Min(n, first + visible);
@@ -2988,13 +3137,20 @@ public sealed class Game
                 _ => Theme.PanelEdge,
             };
             _b.Circle(resultX + 5, y + 6, 5, dot, 14);
-            if (res == RowResult.Unstable) _b.Text("OSCILLATES", resultX + 16, y, 1.5f, Theme.Warn);
+            if (r == _playRow && !_playJudged)
+            {
+                _b.Circle(resultX + 5, y + 6, 3, Theme.Accent, 10);
+                _b.Text($"STEP {_playSteps}", resultX + 16, y, 1.5f, Theme.Accent);
+            }
+            else if (res == RowResult.Unstable) _b.Text("OSCILLATES", resultX + 16, y, 1.5f, Theme.Warn);
             else if (res == RowResult.Fail) _b.Text("WRONG", resultX + 16, y, 1.5f, Theme.Fail);
             y += rowH;
         }
 
         y += 4;
-        string footer = lv.Sequential
+        string footer = Playing
+            ? "T: skip to the end. Esc: stop. Space: pause, S: step."
+            : lv.Sequential
             ? "Tests run top to bottom without reset."
             : "Click a row to load its inputs.";
         if (maxScroll > 0) footer = $"ROWS {first + 1}-{last} OF {n} (SCROLL)";
@@ -3160,8 +3316,8 @@ public sealed class Game
             int i = _tiles.Index(t.X, t.Y);
             byte cell = _tiles.Cell[i];
             var net = _tiles.NetAt(i, false) ?? _tiles.NetAt(i, true);
-            if (cell == TileBoard.Wire && net is { IsWiredOr: true })
-                return $"Wired-OR: this conductor is fed by {net.DriverCount} outputs and is on when any of them is.";
+            if (cell != TileBoard.Empty && net is { Short: true })
+                return $"SHORT CIRCUIT: {net.DriverCount} outputs drive this wire. A wire can have only one; right-drag to erase.";
             if (cell == TileBoard.Crossing)
                 return "Crossing: left/right and top/bottom carry separate signals. Click to make it a plain conductive cell.";
             if (cell == TileBoard.Wire)
@@ -3406,6 +3562,7 @@ public sealed class Game
     void LoadNamedSave(NamedCircuit entry)
     {
         PushUndo();
+        _editOpen = false;   // loading isn't refused: a save from when wires carried an OR can have shorts, shown red
         Restore(entry.Circuit);
         Changed();
         _c.ResetState();

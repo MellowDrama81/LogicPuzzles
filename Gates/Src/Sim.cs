@@ -8,12 +8,29 @@ public sealed class Netlist
     public int[] InputNets = [];
     public int[] OutputNets = [];   // -1 when an output isn't connected to anything
     public List<(int Net, int HalfPeriod)> Clocks = new();
+
+    /// <summary>How many things drive each net: inputs, clocks and gate outputs.</summary>
+    public int[] DriverCounts()
+    {
+        var count = new int[NetCount];
+        foreach (int n in InputNets) if (n >= 0) count[n]++;
+        foreach (var (n, _) in Clocks) count[n]++;
+        foreach (var pins in Gates)
+            for (int o = 0; o < 4; o++) count[pins[2 + o]]++;   // pins 2..5 are the outputs 00, 01, 10, 11
+        return count;
+    }
+
+    /// <summary>
+    /// Short circuits: nets with more than one driver. Returns how many drivers are too many, summed over those
+    /// nets (0 when there are none), so joining one more driver to a short raises it.
+    /// </summary>
+    public int Shorts() => DriverCounts().Sum(c => Math.Max(0, c - 1));
 }
 
 /// <summary>
-/// Steps a netlist. Every gate takes one step: its outputs this step come from its inputs last step.
-/// A net is on when any of its drivers (gate outputs that are on, inputs that are on, clocks that are on) is:
-/// wired-OR. Clocks count steps from the last reset.
+/// Steps a netlist. Every gate takes one step: its outputs this step come from its inputs last step. A net is on
+/// when its one driver (a gate output, an input or a clock) is. A net with several drivers is a short circuit: it
+/// reads 0 whatever they do (the board refuses edits that make one). Clocks count steps from the last reset.
 /// </summary>
 public sealed class Simulator
 {
@@ -21,6 +38,8 @@ public sealed class Simulator
     public bool[] GateOut;      // gate g's output o (0..3) at g * 4 + o
     public bool[] NetVal;
     public long Tick;           // steps since the last reset
+    /// <summary>Nets with more than one driver, which are never on.</summary>
+    public readonly bool[] Shorted;
 
     public bool ClockOn(int halfPeriod) => Tick / halfPeriod % 2 == 1;
 
@@ -29,6 +48,7 @@ public sealed class Simulator
         Net = net;
         GateOut = new bool[net.Gates.Count * 4];
         NetVal = new bool[net.NetCount];
+        Shorted = net.DriverCounts().Select(c => c > 1).ToArray();
         Reset();
     }
 
@@ -51,6 +71,8 @@ public sealed class Simulator
         for (int g = 0; g < Net.Gates.Count; g++)
             for (int o = 0; o < 4; o++)
                 if (GateOut[g * 4 + o]) NetVal[Net.Gates[g][2 + o]] = true;
+        for (int n = 0; n < NetVal.Length; n++)
+            if (Shorted[n]) NetVal[n] = false;
     }
 
     /// <summary>One step. Returns whether any gate output or clock changed.</summary>
@@ -92,6 +114,12 @@ public enum RowResult { NotRun, Pass, Fail, Unstable }
 
 public static class Verifier
 {
+    /// <summary>How long a row may take to settle before it counts as oscillating.</summary>
+    public const int MaxSettleSteps = 1000;
+
+    /// <summary>Whether a settled circuit's outputs are what a test row wants.</summary>
+    public static RowResult Judge(Simulator sim, TestRow t) => sim.Outputs().SequenceEqual(t.Out) ? RowResult.Pass : RowResult.Fail;
+
     /// <summary>
     /// Runs a level's test rows. Each row's inputs are held until the circuit settles. In a combinational
     /// level every row starts from reset; in a sequential one the rows run in order and the state carries over.
@@ -105,8 +133,7 @@ public static class Verifier
         {
             var t = level.Tests[r];
             if (!level.Sequential) sim.Reset();
-            if (!sim.Settle(t.In)) results[r] = RowResult.Unstable;
-            else results[r] = sim.Outputs().SequenceEqual(t.Out) ? RowResult.Pass : RowResult.Fail;
+            results[r] = sim.Settle(t.In, MaxSettleSteps) ? Judge(sim, t) : RowResult.Unstable;
             if (results[r] != RowResult.Pass) failures++;
         }
         return results;

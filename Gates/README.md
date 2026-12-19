@@ -18,7 +18,7 @@ Unrotated, A is on the NW side and B on the SW side, and the outputs run clockwi
 ## The board
 
 - **Wires and links:** dragging with the WIRE tool paints wire cells and **links** each hex to the one before it. Two neighbouring cells connect only when they're linked. On a hex grid the cells beside two neighbouring sides of a gate touch each other, so joining every neighbour (as GATE does) would short A to B. Drag out of or into a gate, input or output to link it to the wire. A wire joins all its links.
-- **Wired-OR:** a net fed by several outputs is on when any of them is, so OR, XOR, NAND and the like are a single gate with the right outputs joined.
+- **Short circuits:** a net can have only one driver: a gate output, an input or a clock. Any edit that would join two of them on one net (painting or linking a wire, turning a crossing back into a wire, placing or turning a gate, pasting, placing a chip) is refused and undone, with a message; a drag is checked as a whole when you let go. So OR, XOR, NAND and the like take two gates: the first gate's outputs feed the second. A save from when such nets carried an OR (wired-OR) can still have some: they are drawn red, read 0, and the tests fail until they're fixed.
 - **Crossings:** click a wire with the CROSS tool to turn it into a crossing. Links on opposite sides pass straight through, and each of the three axes stays separate from the others. Click a crossing again to turn it back into a wire. Only the wires that pass through are drawn: each one after the first is drawn as a bridge over a gap in the ones below it, and a crossing with no wires is a small ring.
 - **Gates on wires:** a gate or crossing dropped on a wire keeps the wire's links, so you can route first and drop the gate in afterwards.
 - **Erasing:** right-drag (or the ERASE tool) removes cells and the links to them.
@@ -38,16 +38,16 @@ Choose with the mouse, or with Up/Down and Enter; L and S jump straight to the l
 
 64 puzzles in eight chapters of eight, each chapter a step harder than the last and each puzzle a little harder than the one before it:
 
-1. **First gates:** a plain wire, then one gate for NOT, AND, NOR, OR, XOR, NAND and SAME.
+1. **First gates:** a plain wire, one gate for NOT, AND and NOR, then two for OR, XOR, NAND and SAME.
 2. **Several outputs:** crossings, a comparator and a decoder, then answers that need the same output pin and so need more gates.
-3. **Three inputs:** gates feeding gates, from AND3 and majority to a full adder; ONLY ONE takes a trick to reach par.
+3. **Three inputs:** gates feeding gates, from AND3 and majority to a full adder and ONLY ONE.
 4. **Four inputs:** parity, equality and greater-than on two-bit numbers, increment, a two-bit adder, counting ones, a four-way selector.
 5. **Memory:** a sticky bit, a set/reset latch, a held bit with enable, a two-bit register, a lock that opens in order, a flip-flop and a toggle.
 6. **Arithmetic:** negate, subtractors, comparing two-bit numbers, a three-bit adder, primes, the bigger of two numbers, multiplication.
 7. **Clockwork:** running parity, counters up and down, snapshot and shift registers, a counter with pause, a three-bit counter.
 8. **Machines:** a three-to-eight decoder, add or subtract, four-bit equality and addition, a Gray-code counter, an eight-way selector, a four-bit counter and an accumulator.
 
-Each one has a truth table and a par gate count. They open in order: each puzzle is locked until the one before it is solved, and a puzzle you've solved stays open (the sandbox is always open). The level menu (L) shows one chapter at a time: pick one with its tab, or Left / Right. TEST runs every row: combinational levels start each row from reset; sequential ones (the memory and clockwork levels) run the rows in order and keep their state. A row counts only when the circuit settles. Click a row to load its inputs onto the board; the outputs' outlines then turn green or red.
+Each one has a truth table and a par gate count. They open in order: each puzzle is locked until the one before it is solved, and a puzzle you've solved stays open (the sandbox is always open). The level menu (L) shows one chapter at a time: pick one with its tab, or Left / Right. TEST plays every row on the board one step at a time, at the simulation speed: combinational levels start each row from reset; sequential ones (the memory and clockwork levels) run the rows in order and keep their state. A row counts only when the circuit settles, and it is marked before the next row starts. The `-` `+` under the table (or `[` `]`) set the speed, Space pauses and `.` steps; T again skips to the end, Esc stops, and editing the board or clicking a row stops the run. Click a row to load its inputs onto the board; the outputs' outlines then turn green or red.
 
 **SANDBOX** is an open board with no edges. Place inputs and outputs with the IN and OUT tools (5 and 6), and clocks with the CLOCK tool (7). A clock drives its wires by itself: off for half its period, then on, counting steps from the last reset. The number on it is its period in steps (2 to 128, 32 to start with). Click a clock to double its period, or Shift+click to halve it; a drag paints a wire out of it. While a clock is on the board, the simulation keeps running even when everything else has settled.
 
@@ -73,6 +73,7 @@ From this folder (requires the .NET 8 SDK and the Vulkan SDK for `glslc`, as for
 dotnet run
 ```
 
+- `dotnet run -- --pars [levelId|all] [seconds]` finds the fewest gates each puzzle needs, to check pars. Combinational puzzles with up to 6 inputs are searched exhaustively over loop-free circuits, one gate count at a time; memory and clock puzzles by simulating every circuit while there are few enough. Each search stops after the time limit (default 120 s). It prints the circuit it finds in the reference solutions' syntax.
 - `dotnet run -- --selftest` runs a reference solution for every level against its tests (within par), and checks hex coordinates, links, crossings, rotation, clocks, blueprints (copy, paste, turning) chips (packaging, turning, nesting, saving) and named sandbox saves (save, replace, load, delete) on real boards.
 - `dotnet run -- --validate` turns on the Vulkan validation layer.
 
@@ -94,5 +95,5 @@ Progress, boards, named sandbox saves, blueprints and chips are saved to `%LOCAL
 | Sandbox saves | O or SAVES lists them: SAVE BOARD saves this board under a name, click one to load it |
 | Chips (sandbox) | Ctrl+P packages the selection; K or CHIPS lists them; R turns one while placing |
 | Simulation | Space pauses, `.` steps once while paused, `[` `]` change the speed |
-| Test / levels | T / L; PageUp and PageDown change level |
+| Test / levels | T (again: skip to the end, Esc: stop) / L; PageUp and PageDown change level |
 | Title screen | M or the MENU button; there, Up/Down and Enter choose, L levels, S sandbox |

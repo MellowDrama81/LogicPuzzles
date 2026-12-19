@@ -1,10 +1,10 @@
 namespace Gate.Sim;
 
-public enum NodeKind : byte { None, LevelInput, Gate, Or, Rom, Chip }
+public enum NodeKind : byte { None, LevelInput, Gate, Rom, Chip }
 
 /// <summary>
-/// A signal source: one of the level's input terminals, a gate's output, or a wired-OR net (a wire fed by several
-/// sources, which is on when any of them is; see <see cref="Circuit.OrNets"/>).
+/// A signal source: one of the level's input terminals, a gate's output, a ROM's output or a chip's output. A wire
+/// has at most one: two sources on one wire are a short circuit, which the board refuses.
 /// </summary>
 public readonly record struct Node(NodeKind Kind, int Index)
 {
@@ -12,7 +12,6 @@ public readonly record struct Node(NodeKind Kind, int Index)
     public bool IsNone => Kind == NodeKind.None;
     public static Node Gate(int i) => new(NodeKind.Gate, i);
     public static Node Input(int i) => new(NodeKind.LevelInput, i);
-    public static Node Or(int i) => new(NodeKind.Or, i);
     public static Node Rom(int i) => new(NodeKind.Rom, i);
     /// <summary>A chip output, by its index in the circuit's table of chip outputs (see <see cref="ChipInst.OutBase"/>).</summary>
     public static Node Chip(int i) => new(NodeKind.Chip, i);
@@ -125,12 +124,6 @@ public sealed class Circuit
     public bool[] Inputs { get; private set; }
     public Node[] OutputDrivers { get; private set; }
     bool[] _next;
-    /// <summary>
-    /// Wired-OR nets: wires fed by several sources (gate outputs and level inputs). A pin on one reads the OR of
-    /// them, with no delay of its own. Set by the board when it works out the wiring.
-    /// </summary>
-    public IReadOnlyList<Node[]> OrNets => _orNets;
-    Node[][] _orNets = [];
     /// <summary>ROMs and screens on the board (a ROM's output is <see cref="Node.Rom"/> of its index). Set by the board.</summary>
     public MemBlock[] Blocks { get; private set; } = [];
     public void SetBlocks(IEnumerable<MemBlock> blocks) => Blocks = blocks.ToArray();
@@ -159,17 +152,13 @@ public sealed class Circuit
         return Inner(Chips[ci], Chips[ci].Def.OutNodes[k]);
     }
 
-    /// <summary>A node inside a chip: one of its inputs (read from the circuit around it), gates or wired-OR nets.</summary>
+    /// <summary>A node inside a chip: one of its inputs (read from the circuit around it) or gates.</summary>
     bool Inner(ChipInst chip, Node n)
     {
         switch (n.Kind)
         {
             case NodeKind.LevelInput: return Value(chip.InDrivers[n.Index]);
             case NodeKind.Gate: return chip.State[n.Index];
-            case NodeKind.Or:
-                foreach (var m in chip.Def.OrNodes[n.Index])
-                    if (Inner(chip, m)) return true;
-                return false;
             default: return false;
         }
     }
@@ -179,7 +168,6 @@ public sealed class Circuit
         var d = chip.Def.Drv[g][p];
         return d.IsNone ? chip.Def.FixedPin(g, p) : Inner(chip, d);
     }
-    public void SetOrNets(IEnumerable<Node[]> nets) => _orNets = nets.ToArray();
     /// <summary>
     /// Indices of the gates that take part in the simulation. Every gate by default; a board where gates are
     /// placed sets it to just the placed ones (<see cref="SetActive"/>), so idle slots cost nothing.
@@ -233,18 +221,10 @@ public sealed class Circuit
     {
         NodeKind.LevelInput => Inputs[n.Index],
         NodeKind.Gate => Gates[n.Index].Output,
-        NodeKind.Or => OrValue(n.Index),
         NodeKind.Rom => Blocks[n.Index].Output,
         NodeKind.Chip => ChipValue(n.Index),
         _ => false,
     };
-
-    bool OrValue(int net)
-    {
-        foreach (var d in _orNets[net])
-            if (Value(d)) return true;
-        return false;
-    }
 
     public bool PinValue(int gate, int pin)
     {
@@ -346,7 +326,6 @@ public sealed class Circuit
         }
         Array.Copy(Inputs, c.Inputs, Inputs.Length);
         Array.Copy(OutputDrivers, c.OutputDrivers, OutputDrivers.Length);
-        c._orNets = _orNets;   // never changed in place, only replaced
         c.Blocks = Blocks.Select(b => b.CloneState()).ToArray();
         c.Chips = Chips.Select(ch => ch.CloneState()).ToArray();
         c._chipOuts = _chipOuts;   // never changed in place, only replaced
@@ -355,9 +334,6 @@ public sealed class Circuit
 
     public bool HasFanout(Node n)
     {
-        // feeding a wired-OR net counts if the net goes somewhere
-        for (int k = 0; k < _orNets.Length; k++)
-            if (Array.IndexOf(_orNets[k], n) >= 0 && HasFanout(Node.Or(k))) return true;
         foreach (int i in _active)
             foreach (var d in Gates[i].Drivers)
                 if (d == n) return true;
@@ -416,7 +392,6 @@ public sealed class Circuit
             g.Output = false;
         }
         Array.Clear(OutputDrivers);
-        _orNets = [];
         Blocks = [];
         Chips = [];
         _chipOuts = [];

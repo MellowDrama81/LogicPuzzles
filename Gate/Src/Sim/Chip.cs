@@ -8,8 +8,9 @@ namespace Gate.Sim;
 /// their gates copied in, so a chip only ever holds gates. Inside a chip every gate takes one step, exactly as it
 /// did on the board, so a chip behaves the same as the circuit it was made from.
 ///
-/// References inside a chip are strings: "i3" is the chip's input 3, "g5" its gate 5, "w2" its wired-OR net 2;
-/// null means unwired (a gate pin then uses its fixed value).
+/// References inside a chip are strings: "i3" is the chip's input 3, "g5" its gate 5; null means unwired (a gate
+/// pin then uses its fixed value). Chips saved while wires could carry an OR of several sources also had "w2"
+/// references to such nets; those now read as unwired.
 /// </summary>
 public sealed class ChipDef
 {
@@ -20,20 +21,16 @@ public sealed class ChipDef
     public List<int> Fixed { get; set; } = new();
     /// <summary>Per gate, per pin (A B W X Y Z): what drives it.</summary>
     public List<List<string?>> Drivers { get; set; } = new();
-    /// <summary>Wired-OR nets: each is on when any of its members is.</summary>
-    public List<List<string>> Ors { get; set; } = new();
     /// <summary>What drives each output.</summary>
     public List<string?> Outs { get; set; } = new();
 
     [JsonIgnore] public int GateCount => Fixed.Count;
 
-    // the netlist as nodes: LevelInput = a chip input, Gate = a chip gate, Or = a chip wired-OR net
+    // the netlist as nodes: LevelInput = a chip input, Gate = a chip gate
     Node[][]? _drv;
-    Node[][] _ors = [];
     Node[] _outs = [];
 
     [JsonIgnore] internal Node[][] Drv { get { Prepare(); return _drv!; } }
-    [JsonIgnore] internal Node[][] OrNodes { get { Prepare(); return _ors; } }
     [JsonIgnore] internal Node[] OutNodes { get { Prepare(); return _outs; } }
 
     void Prepare()
@@ -41,7 +38,6 @@ public sealed class ChipDef
         if (_drv is not null) return;
         _drv = Enumerable.Range(0, GateCount).Select(g => Enumerable.Range(0, GateCell.PinCount)
             .Select(p => g < Drivers.Count && p < Drivers[g].Count ? Parse(Drivers[g][p]) : Node.None).ToArray()).ToArray();
-        _ors = Ors.Select(o => o.Select(Parse).ToArray()).ToArray();
         _outs = Enumerable.Range(0, Outputs.Count).Select(k => k < Outs.Count ? Parse(Outs[k]) : Node.None).ToArray();
     }
 
@@ -53,7 +49,6 @@ public sealed class ChipDef
         {
             'i' when i < Inputs.Count => Node.Input(i),
             'g' when i < GateCount => Node.Gate(i),
-            'w' when i < Ors.Count => Node.Or(i),
             _ => Node.None,
         };
     }
@@ -62,7 +57,6 @@ public sealed class ChipDef
     {
         NodeKind.LevelInput => "i" + n.Index,
         NodeKind.Gate => "g" + n.Index,
-        NodeKind.Or => "w" + n.Index,
         _ => null,
     };
 

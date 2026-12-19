@@ -271,9 +271,9 @@ public static class LayoutConvert
         if (!anything) return new CircuitDto { Cols = level.Cols, Rows = level.Rows }.Compact();
 
         // lay it out again on the new board; the compiled layout must have exactly the same wiring
-        var result = SelfTest.Router.Solve(level, want, 400, level.Width, level.Height, (c, orNets) =>
+        var result = SelfTest.Router.Solve(level, want, 400, level.Width, level.Height, (c, shorts) =>
         {
-            if (orNets > 0) return false;
+            if (shorts > 0) return false;
             for (int g = 0; g < want.Gates.Length; g++)
                 if (!c.Gates[g].Drivers.AsSpan().SequenceEqual(want.Gates[g].Drivers)) return false;
             return c.OutputDrivers.AsSpan().SequenceEqual(want.OutputDrivers);

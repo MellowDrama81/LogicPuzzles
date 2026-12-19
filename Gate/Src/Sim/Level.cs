@@ -56,10 +56,6 @@ public static class Verifier
     public const int MaxSettleSteps = 256;
 
     /// <summary>
-    /// Runs every test row on a copy of the circuit. Combinational levels reset all gates to 0
-    /// before each row; sequential levels reset once and then play the rows in order.
-    /// </summary>
-    /// <summary>
     /// Plays a sequence of input rows on a copy of the circuit and records what every output shows once each row
     /// settles. Like a sequential level, the circuit is reset once and keeps its state between rows, unless
     /// <paramref name="resetEachRow"/> is set. Rows shorter than the circuit's inputs leave the rest at 0.
@@ -82,6 +78,10 @@ public static class Verifier
         return result;
     }
 
+    /// <summary>
+    /// Runs every test row on a copy of the circuit. Combinational levels reset all gates to 0
+    /// before each row; sequential levels reset once and then play the rows in order.
+    /// </summary>
     public static RowResult[] Run(Circuit live, Level level, out int failures)
     {
         var c = live.Clone();
@@ -99,19 +99,24 @@ public static class Verifier
                 failures++;
                 continue;
             }
-            bool ok = true;
-            for (int o = 0; o < row.Out.Length; o++)
-                if (c.OutputValue(o) != row.Out[o]) ok = false;
-            if (row.Screens is { } screens)
-            {
-                var shown = c.Blocks.Where(b => !b.IsRom).ToArray();
-                for (int s = 0; s < screens.Length; s++)
-                    if (screens[s] is { } want && (s >= shown.Length || !ScreenShows(shown[s], want))) ok = false;
-            }
-            results[r] = ok ? RowResult.Pass : RowResult.Fail;
-            if (!ok) failures++;
+            results[r] = Judge(c, row);
+            if (results[r] != RowResult.Pass) failures++;
         }
         return results;
+    }
+
+    /// <summary>Whether a settled circuit shows what a test row wants on its outputs and screens.</summary>
+    public static RowResult Judge(Circuit c, TestRow row)
+    {
+        for (int o = 0; o < row.Out.Length; o++)
+            if (c.OutputValue(o) != row.Out[o]) return RowResult.Fail;
+        if (row.Screens is { } screens)
+        {
+            var shown = c.Blocks.Where(b => !b.IsRom).ToArray();
+            for (int s = 0; s < screens.Length; s++)
+                if (screens[s] is { } want && (s >= shown.Length || !ScreenShows(shown[s], want))) return RowResult.Fail;
+        }
+        return RowResult.Pass;
     }
 
     /// <summary>Whether a screen shows exactly this picture (rows of '0'/'1'; missing cells are off).</summary>
@@ -312,8 +317,8 @@ public static class Levels
         new Level
         {
             Id = "or", Name = "OR",
-            Description = "OUT is 1 when A is 1, or B is 1, or both.\n\nYou can build this with a gate, but you don't need one: a wire fed by more than one signal carries their OR (wired-OR). Par is 0.",
-            Inputs = ["A", "B"], Outputs = ["OUT"], Cols = 2, Rows = 2, Par = 0, Width = 20, Height = 14,
+            Description = "OUT is 1 when A is 1, or B is 1, or both.\n\nJoining the two input wires won't do it: a wire can carry only one signal, and two outputs on one wire are a short circuit, which the board won't let you make.",
+            Inputs = ["A", "B"], Outputs = ["OUT"], Cols = 2, Rows = 2, Par = 1, Width = 20, Height = 14,
             Tests = Truth(2, i => [i[0] || i[1]]),
         },
         new Level
@@ -479,7 +484,7 @@ public static class Levels
         new Level
         {
             Id = "full", Name = "FULL ADDER",
-            Description = "Add three bits A + B + CIN. SUM is the low bit, COUT the high bit.\n\nTip: a wire fed by more than one output carries their OR (wired-OR).",
+            Description = "Add three bits A + B + CIN. SUM is the low bit, COUT the high bit.\n\nTip: one gate's output can feed several pins.",
             Inputs = ["A", "B", "CIN"], Outputs = ["SUM", "COUT"], Cols = 3, Rows = 3, Par = 3, Width = 30, Height = 21,
             Tests = Truth(3, i => [(Ones(i) & 1) != 0, Ones(i) >= 2]),
         },
@@ -813,7 +818,7 @@ public static class Levels
     public static Level Sandbox() => new Level
     {
         Id = "sandbox", Name = "SANDBOX",
-        Description = "No goals, no tests. An endless board to build whatever you like: oscillators, counters, adders...\n\nA wire fed by several outputs is on when any of them is (wired-OR).\n\nPan with the middle mouse button or the arrow keys, zoom with the mouse wheel, Home to recenter.",
+        Description = "No goals, no tests. An endless board to build whatever you like: oscillators, counters, adders...\n\nA wire can have only one output driving it: the board won't let you short two together.\n\nPan with the middle mouse button or the arrow keys, zoom with the mouse wheel, Home to recenter.",
         Inputs = ["I0", "I1", "I2", "I3"], Outputs = ["O0", "O1", "O2", "O3"], Cols = 8, Rows = 8, Par = 0, Width = 40, Height = 28, UnlimitedGates = true, FreeTerminals = true,
     };
 }

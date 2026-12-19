@@ -27,7 +27,7 @@ Options:
 - `dotnet run -- --selftest` checks a built-in reference solution for every level (its tests pass within par) and runs the board tests. It no longer lays the solutions out on a board: every board is infinite, so the board's size doesn't limit a solution.
 - **Saves from 3×3 gates:** gates used to be 3×3 with their pins on the corners. A save from then is converted the first time the game starts, after the old file is copied to `save.before-5x5-gates.json` beside it. Sandbox boards, named saves and blueprints are stretched: an extra column goes in on each side of every gate and an extra row above and below, which grows the gates to 5×5 and keeps every wire connected (`Src/LayoutConvert.cs` checks that the same pins share a net before and after). Puzzle boards have fixed sizes, so each puzzle's circuit is read from its old cells and laid out again on its new board by the route checker's router; one it can't lay out with exactly the same wiring is cleared. Solved status and best scores are kept either way. `dotnet run -- --convert-save` converts the save at `GATE_SAVE_PATH` the same way and tests each puzzle.
 - `dotnet run -- --routes [levelId] [attempts]` lays each reference solution out on its level's starting board (placing gates, painting wires, adding crossings), runs the tests on the result and draws the layout. It's slow when a level doesn't route, so it isn't part of `--selftest`; set `GATE_ROUTE_SIZE=WxH` to try another board size.
-- `dotnet run -- --pars [levelId] [seconds]` searches for solutions with fewer gates than par, under the old one-driver rule and with wired-OR, to check that pars are right. Puzzles without memory are searched exhaustively over loop-free circuits by truth table; memory puzzles by simulating every circuit, when there are few enough. Each search stops after the time limit (default 120 s).
+- `dotnet run -- --pars [levelId|all] [seconds]` searches for solutions with fewer gates than par (one driver per wire), to check that pars are right. Puzzles without memory are searched exhaustively over loop-free circuits by truth table; memory puzzles by simulating every circuit, when there are few enough. Each search stops after the time limit (default 120 s).
 - `dotnet run -- --seed-solutions <levelId>` writes the reference solutions into the save file. This is for development: set `GATE_SAVE_PATH` to a scratch file first so your own save isn't overwritten.
 
 ## Cell wiring (prototype, `tile-wiring` branch)
@@ -36,7 +36,7 @@ The board is a grid of cells, and the board starts empty. Every board, in puzzle
 
 - **Crossings:** a third cell state, **crossing**, connects its left and right neighbours to each other and its top and bottom neighbours to each other, but keeps the two signals separate. Painting straight across a straight wire turns that cell into a crossing automatically. Clicking a conductive cell that has neighbours on both axes switches it between conductive and crossing.
 - **Infinite boards:** a level with `Infinite = true` (the sandbox, which is its own mode from the main menu rather than one of the puzzles: `Levels.Sandbox()`) has no edges. The view pans with the middle mouse button or the arrow keys, zooms with the mouse wheel, and Home recentres it. The board grows to cover whatever is on screen (up to 1000 cells a side), and terminals sit on the grid as blocked cells so wires can run around them. Saves and undo steps store only the area around terminals, gates and wires, however far you have panned. Cell-based saves don't store per-gate wiring (it's rebuilt from the cells on load), only fixed pin values and positions for the gates in use.
-- **Wired-OR:** a conductor fed by more than one driver (gate outputs and/or level inputs) carries the OR of them: it is on when any of them is. It adds no delay of its own (the OR is seen in the same step). Hovering such a conductor says how many outputs feed it. Use a crossing cell where two wires must cross without joining.
+- **Short circuits:** a conductor can have only one driver (a gate output, a level input, a ROM or a chip output). An edit that would put a second one on it (painting a wire, placing or moving a gate or terminal, pasting) is refused and undone, with a message; a paint stroke is checked when you let go, so it can pass over a wire on its way. Use a crossing cell where two wires must cross without joining. A save from when such wires carried an OR (wired-OR) can still hold some: they are drawn red, the pins on them read nothing, and the tests fail until they're fixed.
 
 `Src/Router.cs` (A* orthogonal routing) isn't used on this branch. It's kept for a future auto-route tool that paints cells for you.
 
@@ -71,11 +71,11 @@ Progress and circuits are saved to `%LOCALAPPDATA%\GateGame\save.json`.
 | Push buttons (sandbox) | Drag from ADD BUTTON onto the grid. A button is an input that is 1 only while you hold the mouse down on it (its box or its pin) and 0 again when you let go; dragging from it moves it or paints a wire instead. Move and remove it like an input. A sequence run treats a button as a plain input |
 | ROMs and screens (sandbox) | Drag from ROM / SCREEN onto the grid; drag to move (a ROM by its border); click or drag over a ROM's bits to set them; `[` `]` width, `-` `=` height while hovering; right-click to remove |
 | Packaged chips (sandbox) | Shift+drag over a circuit and its terminals, then Ctrl+P and a name; `K` or CHIPS lists them, click one to place it; drag a chip to move it, right-click to remove it |
-| Run tests | `T` / Enter |
+| Run tests | `T` / Enter plays the rows on the board one step at a time: each row's inputs go on, the circuit steps at the sim speed until it settles, and the row is marked before the next starts. The sidebar's `-` `+` (or `1`-`6`) set the speed, Space pauses and `S` steps; `T` again skips to the end, Esc stops. Editing the board or setting an input stops the run |
 | Undo | Ctrl+Z |
 | Pause / step | Space / `S` |
 | Reset gate states | `R` |
-| Sim speed | `1`-`4` |
+| Sim speed | `1`-`6` (1, 4, 15, 60, 250 or 1000 steps a second), or `-` `+` beside RUN TESTS |
 | Main menu | Opens on start; `M` or the MENU button returns to it (Esc in the sandbox). Enter continues puzzles, `L` level select, `S` sandbox |
 | Levels menu (puzzles) | Esc / `L`; `N` / `P` for next/previous level. The 64 puzzles come in eight chapters of eight (`Levels.Chapters`), one chapter per page: pick it with the tabs or Left / Right. Puzzles unlock in order: one opens once every puzzle before it is solved, and locked ones show a padlock. A puzzle you have solved stays open even if a new puzzle is added before it |
 | Input sequence (sandbox) | The sidebar's SEQUENCE table: + ROW adds the board's current inputs as a row (after the selected one), - ROW removes the selected or last row, click a 0/1 to flip it and a row to load it onto the board. RUN or `T` plays the rows in order and records each output, like a puzzle's tests; KEEP STATE / RESET EACH ROW picks whether the circuit keeps its state between rows. Saved with the board, in named saves too, and undoable |
@@ -90,7 +90,7 @@ Clicking a row of the truth table loads its inputs, so you can watch the circuit
 
 | Chapter | Puzzles | Par |
 |---|---|---|
-| 1. First gates | inverter, AND, OR (no gate: wired-OR), NAND, NOR, XOR, equal, A but not B | 0-1 |
+| 1. First gates | inverter, AND, OR, NAND, NOR, XOR, equal, A but not B | 1 |
 | 2. Three inputs | triple AND, either and C, selector, majority, triple NAND, exactly one, parity 3, 4:1 mux | 1-2 |
 | 3. Several outputs | sort 2, half adder, crossover, half subtractor, sort 3, decoder, demux, Gray code | 2-4 |
 | 4. Arithmetic | from Gray code, full adder, full subtractor, parity 4, plus one, comparator, 2-bit adder, multiplier | 2-6 |

@@ -90,25 +90,25 @@ public static class Levels
         },
         new()
         {
-            Id = "or", Name = "OR", Par = 1, Inputs = ["A", "B"], Outputs = ["OUT"],
-            Description = "OUT is on when A or B (or both) is on.\n\nA wire fed by several outputs is on when any of them is: join the outputs you need.",
+            Id = "or", Name = "OR", Par = 2, Inputs = ["A", "B"], Outputs = ["OUT"],
+            Description = "OUT is on when A or B (or both) is on.\n\nA wire can carry only one output: two outputs on one wire are a short circuit, which the board won't let you make. But one gate's output can feed the next gate.",
             Tests = Table(2, x => [x[0] || x[1]]),
         },
         new()
         {
-            Id = "xor", Name = "XOR", Par = 1, Inputs = ["A", "B"], Outputs = ["OUT"],
+            Id = "xor", Name = "XOR", Par = 2, Inputs = ["A", "B"], Outputs = ["OUT"],
             Description = "OUT is on when exactly one of A and B is on.",
             Tests = Table(2, x => [x[0] != x[1]]),
         },
         new()
         {
-            Id = "nand", Name = "NAND", Par = 1, Inputs = ["A", "B"], Outputs = ["OUT"],
+            Id = "nand", Name = "NAND", Par = 2, Inputs = ["A", "B"], Outputs = ["OUT"],
             Description = "OUT is off only when A and B are both on.",
             Tests = Table(2, x => [!(x[0] && x[1])]),
         },
         new()
         {
-            Id = "xnor", Name = "SAME", Par = 1, Inputs = ["A", "B"], Outputs = ["OUT"],
+            Id = "xnor", Name = "SAME", Par = 2, Inputs = ["A", "B"], Outputs = ["OUT"],
             Description = "OUT is on when A and B are the same: both on or both off.",
             Tests = Table(2, x => [x[0] == x[1]]),
         },
@@ -122,13 +122,13 @@ public static class Levels
         },
         new()
         {
-            Id = "half", Name = "HALF ADDER", Par = 1, Inputs = ["A", "B"], Outputs = ["SUM", "CARRY"],
+            Id = "half", Name = "HALF ADDER", Par = 2, Inputs = ["A", "B"], Outputs = ["SUM", "CARRY"],
             Description = "Add two bits: SUM is the low bit of A + B, CARRY the high bit.",
             Tests = Table(2, x => [x[0] != x[1], x[0] && x[1]]),
         },
         new()
         {
-            Id = "cmp1", Name = "COMPARE", Par = 1, Inputs = ["A", "B"], Outputs = ["LESS", "SAME", "MORE"],
+            Id = "cmp1", Name = "COMPARE", Par = 2, Inputs = ["A", "B"], Outputs = ["LESS", "SAME", "MORE"],
             Description = "LESS is on when A is less than B, SAME when they're equal, MORE when A is greater.",
             Tests = Table(2, x => [!x[0] && x[1], x[0] == x[1], x[0] && !x[1]]),
         },
@@ -158,7 +158,7 @@ public static class Levels
         },
         new()
         {
-            Id = "four", Name = "FOUR AT ONCE", Par = 3, Width = 14, Height = 11, Inputs = ["A", "B"], Outputs = ["AND", "OR", "XOR", "NAND"],
+            Id = "four", Name = "FOUR AT ONCE", Par = 4, Width = 14, Height = 11, Inputs = ["A", "B"], Outputs = ["AND", "OR", "XOR", "NAND"],
             Description = "Four answers about the same two inputs: A and B, A or B, exactly one of them, and not both.",
             Tests = Table(2, x => [x[0] && x[1], x[0] || x[1], x[0] != x[1], !(x[0] && x[1])]),
         },
@@ -178,38 +178,38 @@ public static class Levels
         },
         new()
         {
-            Id = "major", Name = "MAJORITY", Par = 2, Inputs = ["A", "B", "C"], Outputs = ["OUT"],
+            Id = "major", Name = "MAJORITY", Par = 3, Inputs = ["A", "B", "C"], Outputs = ["OUT"],
             Description = "OUT is on when at least two of A, B and C are on.",
             Tests = Table(3, x => [(x[0] ? 1 : 0) + (x[1] ? 1 : 0) + (x[2] ? 1 : 0) >= 2]),
         },
         new()
         {
-            Id = "mux", Name = "SELECTOR", Par = 2, Inputs = ["S", "D0", "D1"], Outputs = ["OUT"],
+            Id = "mux", Name = "SELECTOR", Par = 3, Inputs = ["S", "D0", "D1"], Outputs = ["OUT"],
             Description = "OUT copies D0 when S is off and D1 when S is on.",
             Tests = Table(3, x => [x[0] ? x[2] : x[1]]),
         },
         new()
         {
-            Id = "xor3", Name = "PARITY", Par = 2, Inputs = ["A", "B", "C"], Outputs = ["OUT"],
+            Id = "xor3", Name = "PARITY", Par = 4, Inputs = ["A", "B", "C"], Outputs = ["OUT"],
             Description = "OUT is on when an odd number of A, B and C are on.",
             Tests = Table(3, x => [x[0] ^ x[1] ^ x[2]]),
         },
         new()
         {
-            Id = "full", Name = "FULL ADDER", Par = 2, Width = 16, Height = 11, Inputs = ["A", "B", "CIN"], Outputs = ["SUM", "COUT"],
+            Id = "full", Name = "FULL ADDER", Par = 5, Width = 16, Height = 11, Inputs = ["A", "B", "CIN"], Outputs = ["SUM", "COUT"],
             Description = "Add three bits: SUM is the low bit of A + B + CIN, COUT the high bit.",
             Tests = Table(3, x => { int s = (x[0] ? 1 : 0) + (x[1] ? 1 : 0) + (x[2] ? 1 : 0); return [(s & 1) == 1, s >= 2]; }),
         },
         new()
         {
-            Id = "alike", Name = "ALL ALIKE", Par = 3, Width = 16, Inputs = ["A", "B", "C"], Outputs = ["OUT"],
+            Id = "alike", Name = "ALL ALIKE", Par = 4, Width = 16, Inputs = ["A", "B", "C"], Outputs = ["OUT"],
             Description = "OUT is on when A, B and C are all on or all off.",
             Tests = Table(3, x => [x[0] == x[1] && x[1] == x[2]]),
         },
         new()
         {
-            Id = "onehot", Name = "ONLY ONE", Par = 2, Width = 16, Inputs = ["A", "B", "C"], Outputs = ["OUT"],
-            Description = "OUT is on when exactly one of A, B and C is on.\n\nPar takes a trick: a wire can carry an input and a gate's output at once.",
+            Id = "onehot", Name = "ONLY ONE", Par = 4, Width = 16, Inputs = ["A", "B", "C"], Outputs = ["OUT"],
+            Description = "OUT is on when exactly one of A, B and C is on.",
             Tests = Table(3, x => [(x[0] ? 1 : 0) + (x[1] ? 1 : 0) + (x[2] ? 1 : 0) == 1]),
         },
 
@@ -222,43 +222,43 @@ public static class Levels
         },
         new()
         {
-            Id = "xor4", Name = "PARITY 4", Par = 3, Width = 16, Inputs = ["A", "B", "C", "D"], Outputs = ["OUT"],
+            Id = "xor4", Name = "PARITY 4", Par = 6, Width = 16, Inputs = ["A", "B", "C", "D"], Outputs = ["OUT"],
             Description = "OUT is on when an odd number of A, B, C and D are on.",
             Tests = Table(4, x => [x.Count(b => b) % 2 == 1]),
         },
         new()
         {
-            Id = "eq2", Name = "EQUAL", Par = 3, Width = 16, Height = 11, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["EQ"],
+            Id = "eq2", Name = "EQUAL", Par = 5, Width = 16, Height = 11, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["EQ"],
             Description = "EQ is on when the two-bit numbers A1 A0 and B1 B0 are equal.",
             Tests = Table(4, x => [x[0] == x[2] && x[1] == x[3]]),
         },
         new()
         {
-            Id = "gt2", Name = "GREATER", Par = 3, Width = 16, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["GT"],
+            Id = "gt2", Name = "GREATER", Par = 4, Width = 16, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["GT"],
             Description = "GT is on when the two-bit number A1 A0 is greater than B1 B0.",
             Tests = Table(4, x => [Num(x, 0, 2) > Num(x, 2, 2)]),
         },
         new()
         {
-            Id = "inc3", Name = "INCREMENT", Par = 3, Width = 16, Inputs = ["A2", "A1", "A0"], Outputs = ["Y2", "Y1", "Y0"],
+            Id = "inc3", Name = "INCREMENT", Par = 5, Width = 16, Inputs = ["A2", "A1", "A0"], Outputs = ["Y2", "Y1", "Y0"],
             Description = "Y2 Y1 Y0 is the three-bit number A2 A1 A0 plus one. Seven plus one wraps round to zero.",
             Tests = Table(3, x => Bits((Num(x, 0, 3) + 1) % 8, 3)),
         },
         new()
         {
-            Id = "add2", Name = "TWO-BIT ADDER", Par = 3, Width = 16, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["S2", "S1", "S0"],
+            Id = "add2", Name = "TWO-BIT ADDER", Par = 7, Width = 16, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["S2", "S1", "S0"],
             Description = "S2 S1 S0 is the sum of the two-bit numbers A1 A0 and B1 B0.",
             Tests = Table(4, x => Bits(Num(x, 0, 2) + Num(x, 2, 2), 3)),
         },
         new()
         {
-            Id = "count4", Name = "COUNT ONES", Par = 4, Width = 18, Inputs = ["A", "B", "C", "D"], Outputs = ["N2", "N1", "N0"],
+            Id = "count4", Name = "COUNT ONES", Par = 9, Width = 18, Inputs = ["A", "B", "C", "D"], Outputs = ["N2", "N1", "N0"],
             Description = "N2 N1 N0 is how many of A, B, C and D are on, from 0 to 4.",
             Tests = Table(4, x => Bits(x.Count(b => b), 3)),
         },
         new()
         {
-            Id = "mux4", Name = "FOUR-WAY SELECTOR", Par = 5, Width = 18, Inputs = ["S1", "S0", "D0", "D1", "D2", "D3"], Outputs = ["OUT"],
+            Id = "mux4", Name = "FOUR-WAY SELECTOR", Par = 9, Width = 18, Inputs = ["S1", "S0", "D0", "D1", "D2", "D3"], Outputs = ["OUT"],
             Description = "OUT copies Dn, where n is the two-bit number S1 S0.",
             Tests = Table(6, x => [x[2 + Num(x, 0, 2)]]),
         },
@@ -266,54 +266,54 @@ public static class Levels
         // ---- 5. MEMORY: outputs that loop back; rows are tested in order
         new()
         {
-            Id = "sticky", Name = "STICKY", Par = 1, Sequential = true, Inputs = ["A"], Outputs = ["OUT"],
+            Id = "sticky", Name = "STICKY", Par = 3, Sequential = true, Inputs = ["A"], Outputs = ["OUT"],
             Description = "OUT turns on when A does, and stays on for good. Rows are tested in order.\n\nA gate's output can loop back to its own inputs.",
             Tests = [Row("0", "0"), Row("0", "0"), Row("1", "1"), Row("0", "1"), Row("1", "1"), Row("0", "1")],
         },
         new()
         {
-            Id = "latch", Name = "LATCH", Par = 2, Sequential = true, Inputs = ["SET", "RESET"], Outputs = ["Q"],
+            Id = "latch", Name = "LATCH", Par = 3, Sequential = true, Inputs = ["SET", "RESET"], Outputs = ["Q"],
             Description = "SET turns Q on and RESET turns it off; with both off, Q keeps its value. RESET wins if both are on.",
             Tests = [Row("00", "0"), Row("10", "1"), Row("00", "1"), Row("01", "0"), Row("00", "0"), Row("10", "1"), Row("11", "0"), Row("00", "0")],
         },
         new()
         {
-            Id = "hold", Name = "HOLD", Par = 2, Sequential = true, Inputs = ["D", "EN"], Outputs = ["Q"],
+            Id = "hold", Name = "HOLD", Par = 3, Sequential = true, Inputs = ["D", "EN"], Outputs = ["Q"],
             Description = "While EN is on, Q copies D. While EN is off, Q keeps the last value it had.",
             Tests = [Row("00", "0"), Row("10", "0"), Row("11", "1"), Row("01", "0"), Row("11", "1"), Row("10", "1"),
                      Row("00", "1"), Row("01", "0"), Row("00", "0"), Row("10", "0")],
         },
         new()
         {
-            Id = "rw", Name = "READ / WRITE", Par = 3, Sequential = true, Width = 16, Inputs = ["D", "WRITE", "READ"], Outputs = ["OUT"],
+            Id = "rw", Name = "READ / WRITE", Par = 4, Sequential = true, Width = 16, Inputs = ["D", "WRITE", "READ"], Outputs = ["OUT"],
             Description = "WRITE stores D: while it's on, the stored bit copies D. OUT shows the stored bit, but only while READ is on.",
             Tests = [Row("000", "0"), Row("110", "0"), Row("001", "1"), Row("101", "1"), Row("000", "0"), Row("010", "0"),
                      Row("001", "0"), Row("111", "1"), Row("000", "0"), Row("001", "1")],
         },
         new()
         {
-            Id = "reg2", Name = "REGISTER", Par = 4, Sequential = true, Width = 16, Inputs = ["D1", "D0", "EN"], Outputs = ["Q1", "Q0"],
+            Id = "reg2", Name = "REGISTER", Par = 8, Sequential = true, Width = 16, Inputs = ["D1", "D0", "EN"], Outputs = ["Q1", "Q0"],
             Description = "Two bits of memory. While EN is on, Q1 and Q0 copy D1 and D0; while it's off, they keep their values.",
             Tests = [Row("000", "00"), Row("101", "10"), Row("100", "10"), Row("010", "10"), Row("011", "01"), Row("111", "11"),
                      Row("000", "11"), Row("001", "00"), Row("010", "00")],
         },
         new()
         {
-            Id = "order", Name = "IN ORDER", Par = 3, Sequential = true, Width = 16, Inputs = ["A", "B"], Outputs = ["OPEN"],
+            Id = "order", Name = "IN ORDER", Par = 4, Sequential = true, Width = 16, Inputs = ["A", "B"], Outputs = ["OPEN"],
             Description = "OPEN turns on, and stays on, when B is pressed after A has been. Pressing B first does nothing.",
             Tests = [Row("00", "0"), Row("01", "0"), Row("00", "0"), Row("10", "0"), Row("00", "0"), Row("01", "1"),
                      Row("00", "1"), Row("10", "1"), Row("00", "1")],
         },
         new()
         {
-            Id = "dff", Name = "FLIP-FLOP", Par = 4, Sequential = true, Width = 16, Inputs = ["D", "CLK"], Outputs = ["Q"],
+            Id = "dff", Name = "FLIP-FLOP", Par = 6, Sequential = true, Width = 16, Inputs = ["D", "CLK"], Outputs = ["Q"],
             Description = "Q takes D's value at the moment CLK turns on, and keeps it until CLK turns on again: D changing at any other time does nothing.\n\nTry two HOLD circuits, one open while CLK is off and one while it's on.",
             Tests = [Row("00", "0"), Row("10", "0"), Row("11", "1"), Row("01", "1"), Row("00", "1"), Row("01", "0"),
-                     Row("11", "0"), Row("10", "0"), Row("11", "1"), Row("00", "1")],
+                     Row("11", "0"), Row("10", "0"), Row("11", "1"), Row("00", "1"), Row("10", "1"), Row("11", "1"), Row("01", "1")],
         },
         new()
         {
-            Id = "toggle", Name = "TOGGLE", Par = 3, Sequential = true, Width = 16, Inputs = ["CLK"], Outputs = ["Q"],
+            Id = "toggle", Name = "TOGGLE", Par = 4, Sequential = true, Width = 16, Inputs = ["CLK"], Outputs = ["Q"],
             Description = "Q flips each time CLK turns on.",
             Tests = [Row("0", "0"), Row("1", "1"), Row("0", "1"), Row("1", "0"), Row("0", "0"), Row("1", "1"), Row("0", "1")],
         },
@@ -321,49 +321,49 @@ public static class Levels
         // ---- 6. ARITHMETIC: bigger sums
         new()
         {
-            Id = "neg3", Name = "NEGATE", Par = 2, Width = 16, Inputs = ["A2", "A1", "A0"], Outputs = ["Y2", "Y1", "Y0"],
+            Id = "neg3", Name = "NEGATE", Par = 4, Width = 16, Inputs = ["A2", "A1", "A0"], Outputs = ["Y2", "Y1", "Y0"],
             Description = "Y2 Y1 Y0 is zero minus A2 A1 A0, wrapping round in three bits: 1 gives 7, 2 gives 6.",
             Tests = Table(3, x => Bits((8 - Num(x, 0, 3)) % 8, 3)),
         },
         new()
         {
-            Id = "fsub", Name = "FULL SUBTRACTOR", Par = 3, Width = 16, Inputs = ["A", "B", "BIN"], Outputs = ["DIFF", "BOUT"],
+            Id = "fsub", Name = "FULL SUBTRACTOR", Par = 5, Width = 16, Inputs = ["A", "B", "BIN"], Outputs = ["DIFF", "BOUT"],
             Description = "Work out A - B - BIN: DIFF is the low bit, and BOUT is on when the answer is below zero.",
             Tests = Table(3, x => { int d = (x[0] ? 1 : 0) - (x[1] ? 1 : 0) - (x[2] ? 1 : 0); return [(d & 1) == 1, d < 0]; }),
         },
         new()
         {
-            Id = "cmp2", Name = "COMPARE TWO BITS", Par = 4, Width = 18, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["LESS", "SAME", "MORE"],
+            Id = "cmp2", Name = "COMPARE TWO BITS", Par = 6, Width = 18, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["LESS", "SAME", "MORE"],
             Description = "Compare the two-bit numbers A1 A0 and B1 B0: LESS, SAME or MORE, for A against B.",
             Tests = Table(4, x => { int a = Num(x, 0, 2), b = Num(x, 2, 2); return [a < b, a == b, a > b]; }),
         },
         new()
         {
-            Id = "sub2", Name = "TWO-BIT SUBTRACTOR", Par = 5, Width = 18, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["D1", "D0", "BORROW"],
+            Id = "sub2", Name = "TWO-BIT SUBTRACTOR", Par = 7, Width = 18, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["D1", "D0", "BORROW"],
             Description = "D1 D0 is A1 A0 minus B1 B0, wrapping round in two bits. BORROW is on when B is bigger than A.",
             Tests = Table(4, x => { int d = Num(x, 0, 2) - Num(x, 2, 2); return [.. Bits((d + 4) % 4, 2), d < 0]; }),
         },
         new()
         {
-            Id = "add3", Name = "THREE-BIT ADDER", Par = 5, Width = 20, Inputs = ["A2", "A1", "A0", "B2", "B1", "B0"], Outputs = ["S3", "S2", "S1", "S0"],
+            Id = "add3", Name = "THREE-BIT ADDER", Par = 12, Width = 20, Inputs = ["A2", "A1", "A0", "B2", "B1", "B0"], Outputs = ["S3", "S2", "S1", "S0"],
             Description = "S3 S2 S1 S0 is the sum of the three-bit numbers A2 A1 A0 and B2 B1 B0.",
             Tests = Table(6, x => Bits(Num(x, 0, 3) + Num(x, 3, 3), 4)),
         },
         new()
         {
-            Id = "prime", Name = "PRIME", Par = 5, Width = 18, Inputs = ["A3", "A2", "A1", "A0"], Outputs = ["PRIME"],
+            Id = "prime", Name = "PRIME", Par = 6, Width = 18, Inputs = ["A3", "A2", "A1", "A0"], Outputs = ["PRIME"],
             Description = "PRIME is on when the four-bit number A3 A2 A1 A0 is a prime: 2, 3, 5, 7, 11 or 13.",
             Tests = Table(4, x => [Num(x, 0, 4) is 2 or 3 or 5 or 7 or 11 or 13]),
         },
         new()
         {
-            Id = "max2", Name = "BIGGER ONE", Par = 5, Width = 18, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["M1", "M0"],
+            Id = "max2", Name = "BIGGER ONE", Par = 6, Width = 18, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["M1", "M0"],
             Description = "M1 M0 is whichever of the two-bit numbers A1 A0 and B1 B0 is bigger.",
             Tests = Table(4, x => Bits(Math.Max(Num(x, 0, 2), Num(x, 2, 2)), 2)),
         },
         new()
         {
-            Id = "mul2", Name = "MULTIPLY", Par = 6, Width = 20, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["P3", "P2", "P1", "P0"],
+            Id = "mul2", Name = "MULTIPLY", Par = 7, Width = 20, Inputs = ["A1", "A0", "B1", "B0"], Outputs = ["P3", "P2", "P1", "P0"],
             Description = "P3 P2 P1 P0 is the two-bit number A1 A0 times B1 B0.",
             Tests = Table(4, x => Bits(Num(x, 0, 2) * Num(x, 2, 2), 4)),
         },
@@ -378,49 +378,49 @@ public static class Levels
         },
         new()
         {
-            Id = "count2", Name = "COUNTER", Par = 6, Sequential = true, Width = 18, Inputs = ["CLK"], Outputs = ["Q1", "Q0"],
+            Id = "count2", Name = "COUNTER", Par = 8, Sequential = true, Width = 18, Inputs = ["CLK"], Outputs = ["Q1", "Q0"],
             Description = "Q1 Q0 counts up by one each time CLK turns on: 0, 1, 2, 3, then back to 0.",
             Tests = [Row("0", "00"), Row("1", "01"), Row("0", "01"), Row("1", "10"), Row("0", "10"), Row("1", "11"),
                      Row("0", "11"), Row("1", "00"), Row("0", "00"), Row("1", "01")],
         },
         new()
         {
-            Id = "down2", Name = "COUNTDOWN", Par = 6, Sequential = true, Width = 18, Inputs = ["CLK"], Outputs = ["Q1", "Q0"],
+            Id = "down2", Name = "COUNTDOWN", Par = 8, Sequential = true, Width = 18, Inputs = ["CLK"], Outputs = ["Q1", "Q0"],
             Description = "Q1 Q0 counts down by one each time CLK turns on: 0, 3, 2, 1, then 0 again.",
             Tests = [Row("0", "00"), Row("1", "11"), Row("0", "11"), Row("1", "10"), Row("0", "10"), Row("1", "01"),
                      Row("0", "01"), Row("1", "00"), Row("0", "00"), Row("1", "11")],
         },
         new()
         {
-            Id = "snap", Name = "SNAPSHOT", Par = 8, Sequential = true, Width = 20, Inputs = ["D1", "D0", "CLK"], Outputs = ["Q1", "Q0"],
+            Id = "snap", Name = "SNAPSHOT", Par = 12, Sequential = true, Width = 20, Inputs = ["D1", "D0", "CLK"], Outputs = ["Q1", "Q0"],
             Description = "Each time CLK turns on, Q1 and Q0 take the values of D1 and D0, and keep them until CLK turns on again.",
             Tests = [Row("000", "00"), Row("100", "00"), Row("101", "10"), Row("011", "10"), Row("010", "10"), Row("011", "01"),
                      Row("111", "01"), Row("110", "01"), Row("111", "11"), Row("000", "11"), Row("001", "00")],
         },
         new()
         {
-            Id = "shift2", Name = "SHIFT", Par = 8, Sequential = true, Width = 20, Inputs = ["D", "CLK"], Outputs = ["Q1", "Q2"],
+            Id = "shift2", Name = "SHIFT", Par = 12, Sequential = true, Width = 20, Inputs = ["D", "CLK"], Outputs = ["Q1", "Q2"],
             Description = "Each time CLK turns on, Q1 takes D's value and Q2 takes the value Q1 had.",
             Tests = [Row("00", "00"), Row("10", "00"), Row("11", "10"), Row("10", "10"), Row("00", "10"), Row("01", "01"),
                      Row("11", "01"), Row("10", "01"), Row("11", "10"), Row("00", "10"), Row("01", "01"), Row("00", "01"), Row("01", "00")],
         },
         new()
         {
-            Id = "pause", Name = "PAUSE", Par = 8, Sequential = true, Width = 20, Inputs = ["EN", "CLK"], Outputs = ["Q1", "Q0"],
+            Id = "pause", Name = "PAUSE", Par = 9, Sequential = true, Width = 20, Inputs = ["EN", "CLK"], Outputs = ["Q1", "Q0"],
             Description = "Q1 Q0 counts up by one each time CLK turns on, but only while EN is on.",
             Tests = [Row("10", "00"), Row("11", "01"), Row("10", "01"), Row("11", "10"), Row("01", "10"), Row("00", "10"),
                      Row("01", "10"), Row("10", "10"), Row("11", "11"), Row("10", "11"), Row("11", "00")],
         },
         new()
         {
-            Id = "twice", Name = "TWICE IN A ROW", Par = 9, Sequential = true, Width = 20, Inputs = ["D", "CLK"], Outputs = ["OUT"],
+            Id = "twice", Name = "TWICE IN A ROW", Par = 13, Sequential = true, Width = 20, Inputs = ["D", "CLK"], Outputs = ["OUT"],
             Description = "OUT is on when D was on the last two times CLK turned on.",
             Tests = [Row("00", "0"), Row("10", "0"), Row("11", "0"), Row("10", "0"), Row("11", "1"), Row("10", "1"),
                      Row("00", "1"), Row("01", "0"), Row("00", "0"), Row("10", "0"), Row("11", "0"), Row("00", "0"), Row("01", "0")],
         },
         new()
         {
-            Id = "count3", Name = "THREE-BIT COUNTER", Par = 9, Sequential = true, Width = 22, Inputs = ["CLK"], Outputs = ["Q2", "Q1", "Q0"],
+            Id = "count3", Name = "THREE-BIT COUNTER", Par = 12, Sequential = true, Width = 22, Inputs = ["CLK"], Outputs = ["Q2", "Q1", "Q0"],
             Description = "Q2 Q1 Q0 counts up by one each time CLK turns on, from 0 to 7 and round again.",
             Tests = [Row("0", "000"), Row("1", "001"), Row("0", "001"), Row("1", "010"), Row("0", "010"), Row("1", "011"), Row("0", "011"),
                      Row("1", "100"), Row("0", "100"), Row("1", "101"), Row("0", "101"), Row("1", "110"), Row("0", "110"),
@@ -437,47 +437,47 @@ public static class Levels
         },
         new()
         {
-            Id = "addsub", Name = "ADD OR SUBTRACT", Par = 5, Width = 20, Inputs = ["SUB", "A1", "A0", "B1", "B0"], Outputs = ["R1", "R0"],
+            Id = "addsub", Name = "ADD OR SUBTRACT", Par = 9, Width = 20, Inputs = ["SUB", "A1", "A0", "B1", "B0"], Outputs = ["R1", "R0"],
             Description = "R1 R0 is A1 A0 plus B1 B0 while SUB is off, and A1 A0 minus B1 B0 while it's on, wrapping round in two bits.",
             Tests = Table(5, x => { int a = Num(x, 1, 2), b = Num(x, 3, 2); return Bits(((x[0] ? a - b : a + b) + 4) % 4, 2); }),
         },
         new()
         {
-            Id = "eq4", Name = "FOUR-BIT EQUAL", Par = 7, Width = 20, Height = 15, Inputs = ["A3", "A2", "A1", "A0", "B3", "B2", "B1", "B0"], Outputs = ["EQ"],
+            Id = "eq4", Name = "FOUR-BIT EQUAL", Par = 11, Width = 20, Height = 15, Inputs = ["A3", "A2", "A1", "A0", "B3", "B2", "B1", "B0"], Outputs = ["EQ"],
             Description = "EQ is on when the four-bit numbers A3 A2 A1 A0 and B3 B2 B1 B0 are equal.",
             Tests = Table(8, x => [Num(x, 0, 4) == Num(x, 4, 4)]),
         },
         new()
         {
-            Id = "add4", Name = "FOUR-BIT ADDER", Par = 7, Width = 22, Height = 15, Inputs = ["A3", "A2", "A1", "A0", "B3", "B2", "B1", "B0"],
+            Id = "add4", Name = "FOUR-BIT ADDER", Par = 17, Width = 22, Height = 15, Inputs = ["A3", "A2", "A1", "A0", "B3", "B2", "B1", "B0"],
             Outputs = ["S4", "S3", "S2", "S1", "S0"],
             Description = "S4 S3 S2 S1 S0 is the sum of the four-bit numbers A3 A2 A1 A0 and B3 B2 B1 B0.",
             Tests = Table(8, x => Bits(Num(x, 0, 4) + Num(x, 4, 4), 5)),
         },
         new()
         {
-            Id = "gray", Name = "GRAY COUNTER", Par = 7, Sequential = true, Width = 20, Inputs = ["CLK"], Outputs = ["G1", "G0"],
+            Id = "gray", Name = "GRAY COUNTER", Par = 10, Sequential = true, Width = 20, Inputs = ["CLK"], Outputs = ["G1", "G0"],
             Description = "Each time CLK turns on, G1 G0 steps through 00, 01, 11, 10 and round again: only one bit changes at a time.",
             Tests = [Row("0", "00"), Row("1", "01"), Row("0", "01"), Row("1", "11"), Row("0", "11"), Row("1", "10"),
                      Row("0", "10"), Row("1", "00"), Row("0", "00"), Row("1", "01")],
         },
         new()
         {
-            Id = "mux8", Name = "EIGHT-WAY SELECTOR", Par = 13, Width = 24, Height = 21,
+            Id = "mux8", Name = "EIGHT-WAY SELECTOR", Par = 21, Width = 24, Height = 21,
             Inputs = ["S2", "S1", "S0", "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"], Outputs = ["OUT"],
             Description = "OUT copies Dn, where n is the three-bit number S2 S1 S0.",
             Tests = Table(11, x => [x[3 + Num(x, 0, 3)]]),
         },
         new()
         {
-            Id = "count4b", Name = "FOUR-BIT COUNTER", Par = 12, Sequential = true, Width = 24, Inputs = ["CLK"], Outputs = ["Q3", "Q2", "Q1", "Q0"],
+            Id = "count4b", Name = "FOUR-BIT COUNTER", Par = 16, Sequential = true, Width = 24, Inputs = ["CLK"], Outputs = ["Q3", "Q2", "Q1", "Q0"],
             Description = "Q3 Q2 Q1 Q0 counts up by one each time CLK turns on, from 0 to 15 and round again.",
             Tests = Enumerable.Range(0, 17).SelectMany(n => n == 0 ? new[] { new TestRow([false], Bits(0, 4)) }
                 : new[] { new TestRow([true], Bits(n % 16, 4)), new TestRow([false], Bits(n % 16, 4)) }).ToList(),
         },
         new()
         {
-            Id = "acc2", Name = "ACCUMULATOR", Par = 11, Sequential = true, Width = 24, Inputs = ["D1", "D0", "CLK"], Outputs = ["Q1", "Q0"],
+            Id = "acc2", Name = "ACCUMULATOR", Par = 17, Sequential = true, Width = 24, Inputs = ["D1", "D0", "CLK"], Outputs = ["Q1", "Q0"],
             Description = "Each time CLK turns on, D1 D0 is added to Q1 Q0, wrapping round in two bits. The last machine: an adder and memory together.",
             Tests = [Row("000", "00"), Row("010", "00"), Row("011", "01"), Row("010", "01"), Row("011", "10"), Row("100", "10"),
                      Row("101", "00"), Row("100", "00"), Row("101", "10"), Row("110", "10"), Row("111", "01"), Row("000", "01"),

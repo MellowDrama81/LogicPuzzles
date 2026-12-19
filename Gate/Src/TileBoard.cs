@@ -111,10 +111,11 @@ sealed class TileBoard
     {
         /// <summary>Everything feeding the net: gate outputs and level inputs.</summary>
         public readonly List<Node> Drivers = new();
-        /// <summary>What a pin on the net reads: its one driver, or the wired-OR node when there are several.</summary>
+        /// <summary>What a pin on the net reads: its one driver, or nothing when it has several (a short circuit).</summary>
         public Node Source;
         public int DriverCount => Drivers.Count;
-        public bool IsWiredOr => Drivers.Count > 1;
+        /// <summary>Two or more drivers on one net: a short circuit. The board refuses edits that make one.</summary>
+        public bool Short => Drivers.Count > 1;
     }
 
     /// <summary>Input pins relative to the gate body's top-left cell: the outside cell and its side facing the pin.</summary>
@@ -695,22 +696,17 @@ sealed class TileBoard
         };
         var gateIndex = new Dictionary<int, int>();
         foreach (int g in gates) gateIndex[g] = gateIndex.Count;
-        // a nested chip's gates and wired-OR nets follow, each chip's in one run
+        // a nested chip's gates follow, each chip's in one run
         var gateBase = new Dictionary<int, int>();
-        var orBase = new Dictionary<int, int>();
         int nGates = gates.Count;
-        var ors = new List<List<string>>();
         foreach (int ci in chipsIn)
         {
             gateBase[ci] = nGates;
             nGates += c.Chips[ci].Def.GateCount;
-            orBase[ci] = ors.Count;
-            foreach (var o in c.Chips[ci].Def.OrNodes) ors.Add(null!);   // filled below
         }
         var fixedMasks = new int[nGates];
         var drivers = new List<string?>[nGates];
         string? error = null;
-        var orMap = new Dictionary<int, Node>();
 
         // a driver in the board's circuit, as a node inside the new chip
         Node Map(Node n)
@@ -727,13 +723,6 @@ sealed class TileBoard
                     if (k >= 0) return Node.Input(k);
                     error ??= "A wire comes in from an input terminal outside the selection: put it inside";
                     return Node.None;
-                case NodeKind.Or:
-                    if (orMap.TryGetValue(n.Index, out var mapped)) return mapped;
-                    int w = ors.Count;
-                    ors.Add(null!);
-                    orMap[n.Index] = Node.Or(w);
-                    ors[w] = c.OrNets[n.Index].Select(m => ChipDef.Ref(Map(m))).OfType<string>().ToList();
-                    return Node.Or(w);
                 case NodeKind.Chip:
                     var (ci, outK) = c.ChipOutput(n.Index);
                     if (!chipsIn.Contains(ci))
@@ -751,7 +740,6 @@ sealed class TileBoard
         Node Nested(int ci, Node n) => n.Kind switch
         {
             NodeKind.Gate => Node.Gate(gateBase[ci] + n.Index),
-            NodeKind.Or => Node.Or(orBase[ci] + n.Index),
             NodeKind.LevelInput => Map(c.Chips[ci].InDrivers[n.Index]),
             _ => Node.None,
         };
@@ -771,23 +759,14 @@ sealed class TileBoard
                 fixedMasks[gateBase[ci] + j] = nd.Fixed[j];
                 drivers[gateBase[ci] + j] = nd.Drv[j].Select(d => ChipDef.Ref(Nested(ci, d))).ToList();
             }
-            for (int m = 0; m < nd.OrNodes.Length; m++)
-                ors[orBase[ci] + m] = nd.OrNodes[m].Select(x => ChipDef.Ref(Nested(ci, x))).OfType<string>().ToList();
         }
         def.Outs = outs.Select(o => ChipDef.Ref(Map(c.OutputDrivers[o]))).ToList();
         if (error is not null) return (null, error);
         def.Fixed = fixedMasks.ToList();
         def.Drivers = drivers.Select(d => d ?? new List<string?>(new string?[GateCell.PinCount])).ToList();
-        def.Ors = ors;
 
         // an output wired straight to an input (no gate between) could make a loop with no gate in it outside
-        bool Direct(Node n, int depth) => depth < 64 && n.Kind switch
-        {
-            NodeKind.LevelInput => true,
-            NodeKind.Or => def.OrNodes[n.Index].Any(m => Direct(m, depth + 1)),
-            _ => false,
-        };
-        if (def.OutNodes.Any(n => Direct(n, 0)))
+        if (def.OutNodes.Any(n => n.Kind == NodeKind.LevelInput))
             return (null, "An output is wired straight to an input: put a gate between them");
         if (def.OutNodes.All(n => n.IsNone))
             return (null, "No output is wired to anything inside the selection");
@@ -1337,8 +1316,9 @@ sealed class TileBoard
 
     /// <summary>
     /// Works out which cells form one net and writes the wiring into the circuit: every input pin on a net with
-    /// a driver (gate output or level input) reads it. A net with several drivers is a wired-OR: its pins read the
-    /// OR of all of them. Returns the number of wired-OR nets.
+    /// a driver (gate output or level input) reads it. A net with several drivers is a short circuit: its pins read
+    /// nothing (an unwired gate pin then uses its fixed value). Returns how many drivers are too many, summed over
+    /// the shorted nets (0 when there are none), so an edit that adds a driver to a short raises it.
     /// </summary>
     public int Compile(Circuit c)
     {
@@ -1382,17 +1362,12 @@ sealed class TileBoard
                 if (PinNet(new PinRef(PinKind.ChipOut, k, o)) is { } root)
                     Net(root).Drivers.Add(Node.Chip(_chips[k].Inst.OutBase + o));
 
-        var orNets = new List<Node[]>();
+        int shorts = 0;
         foreach (var n in _nets.Values)
         {
-            if (n.Drivers.Count == 1) n.Source = n.Drivers[0];
-            else if (n.Drivers.Count > 1)
-            {
-                n.Source = Node.Or(orNets.Count);
-                orNets.Add(n.Drivers.ToArray());
-            }
+            n.Source = n.Drivers.Count == 1 ? n.Drivers[0] : Node.None;
+            if (n.Short) shorts += n.Drivers.Count - 1;
         }
-        c.SetOrNets(orNets);
 
         Node DriverFor(PinRef p) =>
             PinNet(p) is { } root && _nets.TryGetValue(root, out var n) ? n.Source : Node.None;
@@ -1414,7 +1389,7 @@ sealed class TileBoard
             .Select(d => Enumerable.Range(0, DispPins).Select(k => DriverFor(new PinRef(PinKind.DisplayIn, d, k))).ToArray()).ToArray();
 
         c.SetActive(Enumerable.Range(0, c.Gates.Length).Where(g => g < GatePos.Length && IsPlaced(g)));
-        return orNets.Count;
+        return shorts;
     }
 
     /// <summary>The net root a pin is attached to, or null if the cell next to it isn't conductive.</summary>

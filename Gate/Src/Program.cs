@@ -79,7 +79,7 @@ static partial class SelfTest
         ["counter"] = ["0: A=i0 B=g1 W=1 Y=g0 Z=g0", "1: A=i0 W=g1 Y=g0", "2: A=g1 B=g3 W=g2 X=g2 Y=1", "3: A=g1 W=g2 Y=g3", "o0=g3", "o1=g1"],
         // ones: a 5-stage Johnson counter q0..q4 = g5..g9 (masters g0..g4, D0 = !q4) cycles through 10 states;
         // tens: a flip-flop clocked by q4 falling (9 -> 0) that holds NOT tens in g11, which lights A D E F of a 0
-        ["or"] = ["o0=i0|i1"],
+        ["or"] = ["0: A=i0 B=i1 X=1 Y=1 Z=1", "o0=g0"],
         ["nand"] = ["0: A=i0 B=i1 W=1 X=1 Y=1", "o0=g0"],
         ["nor"] = ["0: A=i0 B=i1 W=1", "o0=g0"],
         ["xnor"] = ["0: A=i0 B=i1 W=1 Z=1", "o0=g0"],
@@ -236,7 +236,8 @@ static partial class SelfTest
 
     /// <summary>
     /// Checks cell wiring: an AND gate whose two input wires cross twice. With crossing cells the inputs stay
-    /// separate; with plain conductive cells there they join into one wired-OR net, so the gate sees A OR B on both.
+    /// separate; with plain conductive cells there they join into one net with two drivers: a short circuit, which
+    /// leaves the gate's pins unwired, so the tests fail.
     /// </summary>
     public static int TileTest()
     {
@@ -328,17 +329,11 @@ static partial class SelfTest
             }
             else
             {
-                var a = c.Gates[0].Drivers[GateCell.A];
-                Check(shorts == 1 && a.Kind == NodeKind.Or && c.Gates[0].Drivers[GateCell.B] == a, $"plain cells: inputs join into a wired-OR ({shorts} net)");
-                bool orOk = true;
-                foreach (var (i0, i1) in new[] { (false, false), (false, true), (true, false), (true, true) })
-                {
-                    c.ResetState();
-                    c.Inputs[0] = i0; c.Inputs[1] = i1;
-                    c.Settle(Verifier.MaxSettleSteps);
-                    if (c.Value(a) != (i0 | i1) || c.OutputValue(0) != (i0 | i1)) orOk = false;
-                }
-                Check(orOk && failures > 0, "plain cells: the joined wire carries I0 OR I1, so the AND gate outputs OR and fails");
+                Check(shorts == 1 && c.Gates[0].Drivers[GateCell.A].IsNone && c.Gates[0].Drivers[GateCell.B].IsNone,
+                    $"plain cells: the two input wires join into a short circuit ({shorts}), which drives neither pin");
+                Check(failures > 0, "plain cells: the shorted AND gate fails its tests");
+                var net = t.NetAt(t.Index(colA, pinB.Y), false);
+                Check(net is { Short: true, DriverCount: 2 }, "plain cells: the joined wire is a short with two drivers");
             }
         }
         // every level's board must have room for its terminals and at least its par number of gates
@@ -918,15 +913,7 @@ static partial class SelfTest
             if (lb.Kind == BlockKind.Rom) m.SetRows(lb.Rom);
             return m;
         }));
-        // "g0|i2" is a wire fed by several sources (wired-OR)
-        var orNets = new List<string>();
-        Node Parse(string s)
-        {
-            if (!s.Contains('|')) return ParseNode(s);
-            int k = orNets.IndexOf(s);
-            if (k < 0) { k = orNets.Count; orNets.Add(s); }
-            return Node.Or(k);
-        }
+        static Node Parse(string s) => ParseNode(s);
         foreach (var line in spec)
         {
             if (line.StartsWith('o'))
@@ -956,7 +943,6 @@ static partial class SelfTest
                 else gate.Drivers[pin] = Parse(kv[1]);
             }
         }
-        c.SetOrNets(orNets.Select(n => n.Split('|').Select(ParseNode).ToArray()));
         return c;
     }
 

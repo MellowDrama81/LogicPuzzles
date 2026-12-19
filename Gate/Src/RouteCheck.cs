@@ -78,7 +78,7 @@ static partial class SelfTest
 
         /// <summary>Tries placements and net orders until one routes and the compiled board passes every test.</summary>
         /// <param name="accept">
-        /// Judges a compiled layout (circuit, wired-OR nets); by default it must pass the level's tests within par.
+        /// Judges a compiled layout (circuit, short-circuit count); by default it must pass the level's tests within par.
         /// </param>
         public static (TileBoard Board, int Attempt, int Crossings)? Solve(Level level, Circuit solution, int attempts, int width, int height,
             Func<Circuit, int, bool>? accept = null)
